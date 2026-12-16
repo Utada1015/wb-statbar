@@ -40,7 +40,7 @@
 | `function_call_result` | 工具结束时刻，更新边界时间戳 |
 | `reasoning` / `function_call` / `message(role=assistant)` | 模型步记录：`providerData.conversationRequestId` + `providerData.stepSeq` 组成唯一键 |
 
-Token 用量从记录中按优先级提取：
+Token 用量从记录中按优先级提取。**总量按 request 去重**：同一 `conversationRequestId` 内每个 step 的 prompt 是同一份逐步增长的上下文快照，只取最大值一次，output 逐 step 累加；tok/s 仍按 step 计算：
 
 1. `providerData.rawUsage`：`prompt_tokens`、`completion_tokens`、`prompt_cache_hit_tokens`（缺失时回退 `cache_read_input_tokens` / `prompt_tokens_details.cached_tokens`）
 2. `providerData.usage`：`inputTokens`、`outputTokens`、`inputTokensDetails[].cached_tokens`

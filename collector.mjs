@@ -92,7 +92,8 @@ function newState(file) {
     offset: 0,
     remainder: Buffer.alloc(0),
     rounds: 0,
-    steps: new Map(),      // key -> { start, end, usage }
+    steps: new Map(),      // key=`${req}::${seq}` -> { start, end, usage }，用于步数与 tok/s
+    reqs: new Map(),       // key=conversationRequestId -> { input, cached, output }，用于 token 总量/缓存率
     boundary: null,
   };
 }
@@ -102,6 +103,7 @@ function resetState(st) {
   st.remainder = Buffer.alloc(0);
   st.rounds = 0;
   st.steps = new Map();
+  st.reqs = new Map();
   st.boundary = null;
 }
 
@@ -136,7 +138,17 @@ function consumeRecord(st, d) {
   if (st.boundary == null || !step.start) step.start = st.boundary != null ? st.boundary : ts;
   if (ts) st.boundary = ts;
   const usage = extractUsage(d, pd);
-  if (usage) step.usage = usage;
+  if (usage) {
+    step.usage = usage;
+    // 按请求聚合 token：同一个 request 内每个 step 的 prompt 都是同一份上下文快照
+    // （随工具调用逐步增长），逐 step 累加会重复计数约一个数量级。
+    // input/cached 取该 request 内的最大值（最终上下文快照），output 累加所有 step。
+    let agg = st.reqs.get(req);
+    if (!agg) { agg = { input: 0, cached: 0, output: 0 }; st.reqs.set(req, agg); }
+    if (usage.input > agg.input) agg.input = usage.input;
+    if (usage.cached > agg.cached) agg.cached = usage.cached;
+    agg.output += usage.output;
+  }
 }
 
 export class Collector {
@@ -296,14 +308,18 @@ export class Collector {
     if (!state) {
       return { ok: false, reason: 'session_file_not_found', sessionId: sid, generatedAt };
     }
+    // token 总量 / 缓存率：按请求聚合（每个 request 只算一份上下文快照）
     let input = 0, output = 0, cached = 0;
+    for (const agg of state.reqs.values()) {
+      input += agg.input;
+      output += agg.output;
+      cached += agg.cached;
+    }
+    // tok/s：仍按模型步计算（速度本就是逐步口径，与 token 总量口径无关）
     let speedOut = 0, speedDur = 0;
     let usageSteps = 0;
     for (const step of state.steps.values()) {
       if (step.usage) {
-        input += step.usage.input;
-        output += step.usage.output;
-        cached += step.usage.cached;
         usageSteps += 1;
         const dur = (step.end - step.start) / 1000;
         if (dur > 0.05 && step.usage.output > 0) {

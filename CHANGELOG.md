@@ -2,6 +2,17 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.0.2] - 2026-12-16
+
+修复会话总 token 与缓存命中率的统计口径（此前虚高约一个数量级）。
+
+### 修复
+
+- **token 总量按请求去重**：同一 `conversationRequestId` 内多个模型步共享一份逐步增长的上下文快照，原实现逐步累加 `prompt_tokens` 导致重复计数（实测 39.3M vs WorkBuddy 原生 4M）。现改为每个请求只取最大输入快照一次、输出逐 step 累加，实测降到 4.8M，与官方口径一致。
+- **缓存命中率同步按去重口径计算**：从虚高的 95.6% 修正为 92.01%。
+- `tok/s` 保持逐步口径不变（速度与总量口径相互独立）。
+- 更新中英文 README 与架构文档的指标口径说明。
+
 ## [1.0.1] - 2026-12-16
 
 macOS 实战加固：新增自动发现 CDP 端口的常驻 supervisor，扛住客户端重启与端口漂移。

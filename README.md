@@ -42,9 +42,9 @@ wb-statbar 只做一件事：在输入框卡片下沿贴一行字，把五项指
 |---|---|---|
 | `N 轮 · M 步` | **轮次** = 会话里用户消息条数（含进行中的这一轮）；**步数** = 模型调用步数，按 `(conversationRequestId, stepSeq)` 去重（含进行中步骤） | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
 | `xx.x tok/s` | **会话平均输出速度** = 已结算步骤的输出 token 总数 ÷ 这些步骤的生成耗时之和。单步耗时 = 上一条工具结果 / 用户消息结束 → 本步最后一条记录；已剔除工具执行与等待。不是瞬时滑窗速度 | 同上，`rawUsage.completion_tokens` 与记录时间戳 |
-| `53.2M tok` | **会话总 token** = Σ `prompt_tokens` + Σ `completion_tokens`，逐模型步累加（输入含缓存命中部分） | 同上，`providerData.rawUsage` |
+| `53.2M tok` | **会话总 token** = 按请求去重的输入快照 + Σ 输出。同一请求内多个模型步共享一份逐步增长的上下文快照，只取最终快照一次（输入含缓存命中部分）；不再逐步累加，避免约一个数量级的虚高 | 同上，`providerData.rawUsage` |
 | `207.36 积分` | **会话总积分** = `session_usage.credit_json` 各请求求和。积分流式累加，本轮未结算时数字会继续上涨，结算后才定稿 | `~/.workbuddy/workbuddy.db`（只读打开） |
-| `缓存 97.5%` | **prompt 缓存命中率** = Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`；向下取整到 1 位小数（99.96% 显示 99.9%，不四舍五入成 100%） | 同会话 JSONL |
+| `缓存 97.5%` | **prompt 缓存命中率** = 按请求去重的 Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`；向下取整到 1 位小数（99.96% 显示 99.9%，不四舍五入成 100%） | 同会话 JSONL |
 
 细节：
 

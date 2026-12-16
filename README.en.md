@@ -21,9 +21,9 @@ A real reading looks like this:
 |---|---|---|
 | `N 轮 · M 步` | **Rounds** = number of user messages in the session (including the in-flight turn); **steps** = model-call steps, deduplicated by `(conversationRequestId, stepSeq)` (includes the in-flight step) | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
 | `xx.x tok/s` | **Session average output speed** = output tokens of settled steps ÷ summed generation time of those steps. Each step's time runs from the end of the previous tool result / user message to the step's last record; tool execution and waits are excluded. Not an instant sliding window | same JSONL, `rawUsage.completion_tokens` + timestamps |
-| `53.2M tok` | **Session total tokens** = Σ `prompt_tokens` + Σ `completion_tokens`, accumulated per model step (input includes cache hits) | same JSONL, `providerData.rawUsage` |
+| `53.2M tok` | **Session total tokens** = deduplicated input snapshot per request + Σ output. Multiple model steps in one request share a growing context snapshot; only the final snapshot is counted once (input includes cache hits), avoiding ~10x overcounting | same JSONL, `providerData.rawUsage` |
 | `207.36 积分` | **Session credits** = sum of `session_usage.credit_json` per request. Credits stream in while a turn is running; the number keeps rising until settled | `~/.workbuddy/workbuddy.db` (read-only) |
-| `缓存 97.5%` | **Prompt cache hit rate** = Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`, floored to one decimal (99.96% shows 99.9%, never rounded up to 100%) | same JSONL |
+| `缓存 97.5%` | **Prompt cache hit rate** = request-deduplicated Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`, floored to one decimal | same JSONL |
 
 Hover the bar for a detailed tooltip. While the session is `working`, the leading dot pulses. Data older than 12 s dims; empty sessions (0 rounds / 0 steps) or a disconnected daemon hide the bar.
 

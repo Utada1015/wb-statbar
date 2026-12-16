@@ -1,6 +1,6 @@
 # 发布到 GitHub 指南
 
-仓库已整理好并在本地完成初始提交（分支 `main`），`dist/wb-statbar-v1.0.1.zip` 是同一份源码的压缩包，可直接作为 Release 附件。发布前只需要做少量个性化。
+仓库已整理好并在本地完成初始提交（分支 `main`），`dist/wb-statbar-v1.0.2.zip` 是同一份源码的压缩包，可直接作为 Release 附件。发布前只需要做少量个性化。
 
 ## 1. 发布前改这几处（可选）
 
@@ -41,13 +41,13 @@ git push -u origin main
 打标签并推送（创建 Release 时用）：
 
 ```powershell
-git tag -a v1.0.1 -m "wb-statbar v1.0.1"
-git push origin v1.0.1
+git tag -a v1.0.2 -m "wb-statbar v1.0.2"
+git push origin v1.0.2
 ```
 
-然后在 GitHub → Releases → Draft a new release：选择 tag `v1.0.1`，标题 `v1.0.1`，正文复制下面第 4 节的发布说明，附件上传 `dist/wb-statbar-v1.0.1.zip`。
+然后在 GitHub → Releases → Draft a new release：选择 tag `v1.0.2`，标题 `v1.0.2`，正文复制下面第 4 节的发布说明，附件上传 `dist/wb-statbar-v1.0.2.zip`。
 
-## 4. Release 文案（v1.0.1，可直接复制）
+## 4. Release 文案（v1.0.2，可直接复制）
 
 ```markdown
 给 WorkBuddy 桌面端输入框加一行贴边状态条：**轮次 / 步数 · tok/s · 会话总 token · 会话总积分 · 缓存命中率**。
@@ -117,7 +117,7 @@ node setup.mjs
 - [ ] （可选）`LICENSE` 署名换成自己
 - [ ] （可选）`git commit --amend --reset-author` 修改提交作者
 - [ ] GitHub 仓库 About 与 Topics 已填
-- [ ] 创建 Release 并上传 `dist/wb-statbar-v1.0.1.zip`
+- [ ] 创建 Release 并上传 `dist/wb-statbar-v1.0.2.zip`
 - [ ] 再次确认没有把 `logs/`、个人会话数据、本机截图放进仓库（仓库内只含 3 张脱敏截图：1 张真机裁剪图 + 2 张虚构数据预览图）
 
 ## 7. 仓库文件结构
