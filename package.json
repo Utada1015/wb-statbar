@@ -1,0 +1,34 @@
+{
+  "name": "wb-statbar",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A lightweight input-dock status bar for the WorkBuddy desktop app: rounds/steps, session tok/s, total tokens, credits and prompt cache hit rate — read-only from local files.",
+  "type": "module",
+  "license": "MIT",
+  "os": [
+    "win32",
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "keywords": [
+    "workbuddy",
+    "codebuddy",
+    "status-bar",
+    "statusline",
+    "token-usage",
+    "credits",
+    "cache-hit-rate",
+    "hud",
+    "electron",
+    "cdp"
+  ],
+  "scripts": {
+    "setup": "node setup.mjs",
+    "status": "node setup.mjs --status",
+    "uninstall": "node setup.mjs --uninstall",
+    "stats": "node agent.mjs --stats",
+    "check": "node --check agent.mjs && node --check collector.mjs && node --check setup.mjs && node --check inject.js"
+  }
+}

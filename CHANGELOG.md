@@ -1,0 +1,37 @@
+# Changelog
+
+所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
+
+## [1.0.0] - 2026-12-16
+
+首个公开版本。
+
+### 新增
+
+- **输入框下沿状态条**：贴着 WorkBuddy 输入框卡片下沿右侧显示一行 13px 小字，共五项指标：
+  - 轮次 · 步数（用户消息条数；模型调用步数，按 `(conversationRequestId, stepSeq)` 去重，含进行中步骤）
+  - 会话平均 `tok/s`（已结算步骤输出 token ÷ 生成耗时，剔除工具执行与等待）
+  - 会话总 `tok`（Σ prompt + Σ completion，逐模型步累加）
+  - 会话总积分（`workbuddy.db` 的 `session_usage.credit_json` 求和）
+  - prompt 缓存命中率（Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`，向下取整到 1 位小数）
+- **只读采集** `collector.mjs`：增量解析会话 JSONL + 只读查询 `workbuddy.db`（`node:sqlite`），不联网、不上传、不写会话文件。
+- **本地守护** `agent.mjs`：`127.0.0.1:9341` 统计接口（`/health`、`/api/stats`）+ CDP 注入与 1.5s 推送；`inject.js` 热更新；单实例判重（健康检查 + `EADDRINUSE` 自动退出）。
+- **注入脚本** `inject.js`：通过 `__wbEventBridge` 只读捕获当前会话 id；定位输入框圆角卡片并 `position: fixed` 贴边；深浅主题跟随 `--wb-color-text-*`；悬停查看口径明细；数据超过 12 秒未更新变淡；新会话 / 守护断连自动隐藏。
+- **安装器** `setup.mjs`：跨平台安装 / 卸载 / 状态。Windows 写入用户环境变量 `WORKBUDDY_REMOTE_DEBUGGING_PORT=9340`、注册登录计划任务 `WorkBuddy-StatBar`，另写 `shell:startup` VBS 作冗余；macOS 使用 `launchctl setenv`、两个 LaunchAgent（env / daemon）与一行 `~/.zprofile` 导出。两者均提供 `--status` 与 `--uninstall`。
+- **高保真预览** `preview.html`：用真实 `inject.js` 渲染，支持深/浅色切换与「快照 / 实时模拟 / 新会话 / 断连」四种场景。
+- 文档：中文 README、English README、架构说明、发布说明。
+- 截图：`assets/live-workbuddy-bar.png`（WorkBuddy 5.12.3 真机）、`assets/preview-dark.png`、`assets/preview-light.png`（Chrome 实测）。
+
+### 验证
+
+- WorkBuddy 桌面端 5.12.3 / Windows 11 真机：环境变量带起 9340 调试端口，守护接管页面，状态条注入并实时刷新。
+- macOS 14+（Node 22.23.4）：脚本语法、真实会话采集（`--stats`）、`node:sqlite` 只读查询与无头 Chrome 预览页渲染均通过；安装器 macOS 分支通过 `--status` 只读验证。
+- Chrome 无头实测：数据注入、深/浅色、实时模拟、空会话隐藏、断连隐藏。
+
+### 已知限制
+
+- Windows 与 macOS 验证；仅 WorkBuddy 桌面端 5.12.3 验证；Linux 未提供安装器。
+- 依赖客户端内部数据结构（会话 JSONL 的 `providerData`、`workbuddy.db` 表结构），客户端升级后字段变化会失效。
+- 不单独统计子代理独立会话日志中的 token / 步数。
+- `tok/s` 为会话平均而非实时瞬时速度；含服务端回报的隐藏思考 token（若存在）。
+- 与其它同样使用 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 的工具互斥（如 RateBar 默认 9339），后装者覆盖前者。

@@ -1,0 +1,133 @@
+# wb-statbar
+
+> A lightweight input-dock status bar for the WorkBuddy desktop app: **rounds / steps · tok/s · session tokens · session credits · prompt cache hit rate**.  
+> Everything is read-only from local files. No network, no upload, no patching of the app bundle.
+
+![Live on WorkBuddy](assets/live-workbuddy-bar.png)
+
+[中文](README.md) | **English** · [MIT](LICENSE) · Verified on WorkBuddy Desktop 5.12.3 (Windows + macOS)
+
+A real reading looks like this:
+
+```
+● 13 轮 · 180 步 | 96.0 tok/s | 53.2M tok | 207.36 积分 | 缓存 97.5%
+```
+
+> Unofficial third-party tool. Not affiliated with Tencent, WorkBuddy or CodeBuddy.
+
+## Metrics
+
+| Shown | Meaning | Source |
+|---|---|---|
+| `N 轮 · M 步` | **Rounds** = number of user messages in the session (including the in-flight turn); **steps** = model-call steps, deduplicated by `(conversationRequestId, stepSeq)` (includes the in-flight step) | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
+| `xx.x tok/s` | **Session average output speed** = output tokens of settled steps ÷ summed generation time of those steps. Each step's time runs from the end of the previous tool result / user message to the step's last record; tool execution and waits are excluded. Not an instant sliding window | same JSONL, `rawUsage.completion_tokens` + timestamps |
+| `53.2M tok` | **Session total tokens** = Σ `prompt_tokens` + Σ `completion_tokens`, accumulated per model step (input includes cache hits) | same JSONL, `providerData.rawUsage` |
+| `207.36 积分` | **Session credits** = sum of `session_usage.credit_json` per request. Credits stream in while a turn is running; the number keeps rising until settled | `~/.workbuddy/workbuddy.db` (read-only) |
+| `缓存 97.5%` | **Prompt cache hit rate** = Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`, floored to one decimal (99.96% shows 99.9%, never rounded up to 100%) | same JSONL |
+
+Hover the bar for a detailed tooltip. While the session is `working`, the leading dot pulses. Data older than 12 s dims; empty sessions (0 rounds / 0 steps) or a disconnected daemon hide the bar.
+
+## Install
+
+Prerequisites: Windows 10/11 or macOS + WorkBuddy Desktop (verified 5.12.3). Node ≥ 22.5 (for `node:sqlite`); the Node 22 runtime bundled with WorkBuddy works out of the box.
+
+```bash
+git clone https://github.com/Utada1015/wb-statbar.git
+cd wb-statbar
+node setup.mjs
+```
+
+### Windows
+
+If `node` is not on PATH, use the bundled runtime:
+
+```powershell
+$node = (Get-ChildItem "$env:USERPROFILE\.workbuddy\binaries\node\versions" -Directory |
+  Sort-Object Name -Descending | Select-Object -First 1).FullName + "\node.exe"
+& $node .\setup.mjs
+```
+
+The Windows installer will:
+
+1. Copy the program to `%USERPROFILE%\.workbuddy\wb-statbar\`
+2. Set the user environment variable `WORKBUDDY_REMOTE_DEBUGGING_PORT=9340`
+3. Register a logon scheduled task `WorkBuddy-StatBar` and start it immediately (detached from the caller's process tree)
+4. Place `WorkBuddy-StatBar.vbs` in `shell:startup` as a redundant autostart; duplicates back off via the 9341 health check / `EADDRINUSE`
+
+### macOS
+
+The macOS installer will:
+
+1. Copy the program to `~/.workbuddy/wb-statbar/`
+2. Run `launchctl setenv WORKBUDDY_REMOTE_DEBUGGING_PORT=9340` (effective immediately for the login session) and write `~/Library/LaunchAgents/com.workbuddy.statbar.env.plist` so it is restored on next login
+3. Append one `export` line to `~/.zprofile` (for terminal child processes; GUI apps rely on launchctl)
+4. Write and load `~/Library/LaunchAgents/com.workbuddy.statbar.daemon.plist` (`RunAtLoad` + `KeepAlive`) to keep the daemon alive
+
+**Fully quit WorkBuddy (including the menu-bar icon) and reopen it** so the new process picks up the debugging port. The daemon then attaches and pushes stats every 1.5 s.
+
+> macOS tip: if the bar does not appear after a restart, run `node setup.mjs --status` to confirm the daemon and env var, then `node agent.mjs --stats` to confirm collection works. The bar depends on your WorkBuddy build honoring `WORKBUDDY_REMOTE_DEBUGGING_PORT`; collection and the preview page do not.
+
+```bash
+node setup.mjs --status      # env var / autostart / daemon / health
+node setup.mjs --uninstall   # stop daemon, remove autostart, clear env var
+```
+
+Restart WorkBuddy once after uninstalling so the port closes.
+
+### Not seeing it after a restart?
+
+- The bar sits **at the bottom-right under the composer card**, 13 px, close to the window's bottom edge — screenshots that only capture the input box crop it out.
+- Make sure WorkBuddy was **fully quit** (tray / no `WorkBuddy-app.exe` in Task Manager), not just its window closed.
+- Run `node setup.mjs --status` and check `scheduledTask`, `health.ok`, `daemonAlive`; log: `%USERPROFILE%\.workbuddy\wb-statbar\logs\agent.log`.
+- `WORKBUDDY_REMOTE_DEBUGGING_PORT` is a single global value; other tools using it (e.g. WorkBuddy RateBar, default 9339) conflict with this project (9340).
+
+## Preview without installing
+
+Open [`preview.html`](preview.html) in Chrome / Edge. It loads the real `inject.js`, renders with a fictional demo snapshot, and lets you toggle dark / light plus four scenes: snapshot, live simulation, empty session, disconnected.
+
+## How it works
+
+```
+~/.workbuddy/projects/*/<sessionId>.jsonl ─┐
+                                           ├─▶ collector.mjs (read-only, incremental)
+~/.workbuddy/workbuddy.db ─────────────────┘          │
+                                                      ▼
+                                        agent.mjs (daemon)
+                                        · 127.0.0.1:9341 /health /api/stats
+                                        · 127.0.0.1:9340 CDP inject + push every 1.5s
+                                                      │
+                                                      ▼
+WorkBuddy renderer  ◀── inject.js (fixed bar under the composer card)
+```
+
+- `collector.mjs` — incremental JSONL parser + read-only SQLite (`node:sqlite`) queries.
+- `agent.mjs` — daemon: waits for the CDP port, attaches to page targets, injects `inject.js`, pushes stats, serves the local stats API, and offers `--stats` / `--eval` / `--once`.
+- `inject.js` — reads the current conversation id from `__wbEventBridge` (read-only), finds the composer card, positions a `position: fixed` bar under it, formats numbers and handles states.
+- `setup.mjs` / `guard.vbs` — installation, login autostart (scheduled task on Windows, LaunchAgent on macOS) and uninstallation.
+- See [`docs/architecture.md`](docs/architecture.md) for data schema, formulas and design notes.
+
+## Privacy & security
+
+- Read-only: only `~/.workbuddy/projects/*/<sessionId>.jsonl` and `~/.workbuddy/workbuddy.db` (`readOnly`). No session or database file is written.
+- No outbound network: the stats server listens on `127.0.0.1:9341` only.
+- Modifications are limited to: `WORKBUDDY_REMOTE_DEBUGGING_PORT=9340`, the autostart entry (scheduled task + startup VBS on Windows, two LaunchAgents + one `~/.zprofile` line on macOS), and `~/.workbuddy/wb-statbar/`. All removed by `--uninstall`.
+- The debugging port `9340` binds to `127.0.0.1`, but any local process can connect via CDP and control the client while it is open (inherent to CDP). Uninstall + restart if that matters to you.
+
+## Limitations
+
+- Tested on **Windows and macOS**, WorkBuddy Desktop **5.12.3**; Linux untested.
+- Relies on client internals (`providerData.rawUsage`, `stepSeq`, `credit_json`, `__wbEventBridge`, `.cr-input-container`, etc.). App upgrades may break parsing or positioning.
+- `tok/s` is a session average of settled steps, not an instant rate; `completion_tokens` may include hidden reasoning tokens reported by the server.
+- Only the main session JSONL is parsed; sub-agent logs stored separately are not counted (credits from the ledger may still include them).
+- Credits are streamed; an in-flight turn keeps changing until settled.
+- JSONL lines that fail to parse are skipped; token totals may differ slightly from official billing (credits come straight from the official ledger fields).
+- Unofficial tool, no affiliation; use at your own risk.
+
+## Credits
+
+- Composer-card anchoring, `__wbEventBridge` conversation-id capture and the env-var debug-port trick were inspired by [baochaofan0404/workbuddy-ratebar](https://github.com/baochaofan0404/workbuddy-ratebar) (MIT). This project is an independent implementation with different metrics, daemon and installer.
+- Metric naming follows conventions common to DeepSeek Harness and Claude Code statusline tools.
+
+## License
+
+[MIT](LICENSE) © 2026 wb-statbar contributors

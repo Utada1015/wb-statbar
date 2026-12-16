@@ -1,0 +1,346 @@
+/* ============================================================================
+ * wb-statbar · 本机会话指标采集（只读）
+ *
+ * 数据来源：
+ *   1) <workbuddy-home>/projects/<cwd-hash>/<sessionId>.jsonl   会话过程日志
+ *      - 轮次：type=message 且 role=user 的记录数
+ *      - 步数：(providerData.conversationRequestId, providerData.stepSeq) 去重
+ *      - Token：各步 providerData.rawUsage（prompt / completion / cache hit）
+ *      - tok/s：Σ 输出 token ÷ Σ 单步生成耗时（上一条工具结果/用户消息 → 本步最后一条记录）
+ *   2) <workbuddy-home>/workbuddy.db  sessions + session_usage
+ *      - 积分：session_usage.credit_json 各请求之和
+ *      - 状态：sessions.status（working 时状态点为呼吸态）
+ *
+ * 全部只读：数据库用 readOnly 打开，日志只读追加；不联网、不写入任何会话文件。
+ * ========================================================================== */
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+
+export const VERSION = '1.0.0';
+
+let DatabaseSync = null;
+try {
+  ({ DatabaseSync } = await import('node:sqlite'));
+} catch (e) {
+  DatabaseSync = null;
+}
+
+export function resolveWorkBuddyHome(explicit) {
+  const cands = [];
+  if (explicit) cands.push(explicit);
+  if (process.env.WB_STATBAR_WB_HOME) cands.push(process.env.WB_STATBAR_WB_HOME);
+  if (process.env.WORKBUDDY_HOME) cands.push(process.env.WORKBUDDY_HOME);
+  cands.push(path.join(os.homedir(), '.workbuddy'));
+  cands.push(path.join(process.env.USERPROFILE || '', '.workbuddy'));
+  for (const c of cands) {
+    if (c && fs.existsSync(path.join(c, 'workbuddy.db'))) return c;
+  }
+  return cands.find(Boolean) || path.join(os.homedir(), '.workbuddy');
+}
+
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : 0));
+const round = (v, d = 2) => {
+  if (v == null || !Number.isFinite(v)) return null;
+  const m = 10 ** d;
+  return Math.round(v * m) / m;
+};
+
+function extractUsage(d, pd) {
+  // 1) 模型步原始 usage（最完整：同时带 prompt_cache_hit_tokens）
+  const raw = pd.rawUsage;
+  if (raw && typeof raw === 'object' && (raw.prompt_tokens != null || raw.input_tokens != null || raw.completion_tokens != null)) {
+    const input = num(raw.prompt_tokens ?? raw.input_tokens);
+    const output = num(raw.completion_tokens ?? raw.output_tokens);
+    let cached = raw.prompt_cache_hit_tokens;
+    if (cached == null) cached = raw.cache_read_input_tokens;
+    if (cached == null && raw.prompt_tokens_details) cached = raw.prompt_tokens_details.cached_tokens;
+    if (input + output + num(cached) <= 0) return null;
+    return { input, output, cached: Math.min(num(cached), input) };
+  }
+  // 2) 规范化 usage（部分记录只带这一份）
+  const u = pd.usage;
+  if (u && typeof u === 'object' && (u.inputTokens != null || u.outputTokens != null)) {
+    const input = num(u.inputTokens);
+    const output = num(u.outputTokens);
+    let cached = 0;
+    if (Array.isArray(u.inputTokensDetails)) {
+      for (const x of u.inputTokensDetails) cached += num(x && x.cached_tokens);
+    }
+    if (!cached && u.cachedReadTokens != null) cached = num(u.cachedReadTokens);
+    if (input + output + cached <= 0) return null;
+    return { input, output, cached: Math.min(cached, input) };
+  }
+  // 3) 消息级 usage（message.usage）
+  if (d.type === 'message' && d.message && d.message.usage) {
+    const m = d.message.usage;
+    const input = num(m.input_tokens ?? m.inputTokens);
+    const output = num(m.output_tokens ?? m.outputTokens);
+    let cached = m.cache_read_input_tokens ?? m.prompt_cache_hit_tokens ?? 0;
+    if (!cached && Array.isArray(m.input_tokens_details)) {
+      for (const x of m.input_tokens_details) cached += num(x && x.cached_tokens);
+    }
+    if (input + output + num(cached) <= 0) return null;
+    return { input, output, cached: Math.min(num(cached), input) };
+  }
+  return null;
+}
+
+function newState(file) {
+  return {
+    file,
+    offset: 0,
+    remainder: Buffer.alloc(0),
+    rounds: 0,
+    steps: new Map(),      // key -> { start, end, usage }
+    boundary: null,
+  };
+}
+
+function resetState(st) {
+  st.offset = 0;
+  st.remainder = Buffer.alloc(0);
+  st.rounds = 0;
+  st.steps = new Map();
+  st.boundary = null;
+}
+
+function consumeRecord(st, d) {
+  if (!d || typeof d !== 'object') return;
+  const type = d.type;
+  const ts = num(d.timestamp);
+  const pd = d.providerData && typeof d.providerData === 'object' ? d.providerData : null;
+
+  if (type === 'message' && d.role === 'user') {
+    st.rounds += 1;
+    st.boundary = ts || st.boundary;
+    return;
+  }
+  if (type === 'function_call_result') {
+    st.boundary = ts || st.boundary;
+    return;
+  }
+  const isStepRecord = type === 'reasoning' || type === 'function_call' || (type === 'message' && d.role === 'assistant');
+  if (!isStepRecord || !pd) return;
+  const req = pd.conversationRequestId;
+  const seq = pd.stepSeq;
+  if (req == null || seq == null) return;
+  const key = `${req}::${seq}`;
+  let step = st.steps.get(key);
+  if (!step) {
+    step = { start: st.boundary != null ? st.boundary : ts, end: ts, usage: null };
+    st.steps.set(key, step);
+  } else {
+    if (ts && (!step.end || ts > step.end)) step.end = ts;
+  }
+  if (st.boundary == null || !step.start) step.start = st.boundary != null ? st.boundary : ts;
+  if (ts) st.boundary = ts;
+  const usage = extractUsage(d, pd);
+  if (usage) step.usage = usage;
+}
+
+export class Collector {
+  constructor(wbHome) {
+    this.home = wbHome || resolveWorkBuddyHome();
+    this.projectsDir = path.join(this.home, 'projects');
+    this.dbPath = path.join(this.home, 'workbuddy.db');
+    this.cache = new Map();     // sessionId -> { file, state, checkedAt }
+    this.db = null;
+    this.dbError = null;
+  }
+
+  /* --------------------------------------------------------------- SQLite */
+  _db() {
+    if (this.db) return this.db;
+    if (!DatabaseSync) { this.dbError = 'node:sqlite unavailable'; return null; }
+    try {
+      this.db = new DatabaseSync(this.dbPath, { readOnly: true });
+      try { this.db.exec('PRAGMA busy_timeout = 800'); } catch (e) { /* ignore */ }
+      this.dbError = null;
+    } catch (e) {
+      this.dbError = e.message;
+      this.db = null;
+    }
+    return this.db;
+  }
+
+  _query(sql, params = []) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const db = this._db();
+      if (!db) return null;
+      try {
+        const stmt = db.prepare(sql);
+        return stmt.all(...params);
+      } catch (e) {
+        this.dbError = e.message;
+        try { this.db && this.db.close(); } catch (e2) { /* ignore */ }
+        this.db = null;
+      }
+    }
+    return null;
+  }
+
+  _queryOne(sql, params = []) {
+    const rows = this._query(sql, params);
+    return rows && rows.length ? rows[0] : null;
+  }
+
+  getActiveSessionId() {
+    const r = this._queryOne("SELECT id FROM sessions WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1");
+    return r && r.id ? String(r.id) : '';
+  }
+
+  _sessionMeta(sessionId) {
+    return this._queryOne('SELECT id, title, custom_title, status, model, updated_at, last_activity_at FROM sessions WHERE id = ?', [sessionId]);
+  }
+
+  _credits(sessionId) {
+    const r = this._queryOne('SELECT credit_json, used, size, updated_at FROM session_usage WHERE session_id = ?', [sessionId]);
+    if (!r || !r.credit_json) return { credits: null, contextUsed: null, contextSize: null };
+    let credits = 0;
+    let ok = false;
+    try {
+      const obj = JSON.parse(r.credit_json);
+      if (obj && typeof obj === 'object') {
+        for (const v of Object.values(obj)) {
+          const n = Number(v);
+          if (Number.isFinite(n)) { credits += n; ok = true; }
+        }
+      }
+    } catch (e) { /* 损坏时不猜数 */ }
+    return {
+      credits: ok ? round(credits, 2) : null,
+      contextUsed: r.used != null ? Number(r.used) : null,
+      contextSize: r.size != null ? Number(r.size) : null,
+    };
+  }
+
+  /* ----------------------------------------------------------- 会话日志 */
+  _findSessionFile(sessionId) {
+    if (!/^[A-Za-z0-9_-]{6,}$/.test(String(sessionId || ''))) return null;
+    const direct = path.join(this.projectsDir, sessionId + '.jsonl');
+    if (fs.existsSync(direct)) return direct;
+    try {
+      const dirs = fs.readdirSync(this.projectsDir, { withFileTypes: true });
+      for (const d of dirs) {
+        if (!d.isDirectory()) continue;
+        const p = path.join(this.projectsDir, d.name, sessionId + '.jsonl');
+        if (fs.existsSync(p)) return p;
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  _stateFor(sessionId) {
+    let entry = this.cache.get(sessionId);
+    if (entry && !fs.existsSync(entry.file)) {
+      this.cache.delete(sessionId);
+      entry = null;
+    }
+    if (!entry) {
+      const file = this._findSessionFile(sessionId);
+      if (!file) return null;
+      entry = { file, state: newState(file), checkedAt: 0 };
+      this.cache.set(sessionId, entry);
+      if (this.cache.size > 24) {
+        const first = this.cache.keys().next().value;
+        if (first !== sessionId) this.cache.delete(first);
+      }
+    }
+    return entry;
+  }
+
+  _refresh(entry) {
+    const st = entry.state;
+    let stat;
+    try { stat = fs.statSync(entry.file); } catch (e) { return; }
+    if (stat.size < st.offset) resetState(st);
+    if (stat.size === st.offset) return;
+    const len = stat.size - st.offset;
+    const buf = Buffer.allocUnsafe(len);
+    let fd = null;
+    try {
+      fd = fs.openSync(entry.file, 'r');
+      fs.readSync(fd, buf, 0, len, st.offset);
+    } catch (e) {
+      return;
+    } finally {
+      if (fd != null) { try { fs.closeSync(fd); } catch (e) { /* ignore */ } }
+    }
+    st.offset = stat.size;
+    const data = st.remainder.length ? Buffer.concat([st.remainder, buf]) : buf;
+    let start = 0;
+    let nl;
+    while ((nl = data.indexOf(10, start)) >= 0) {
+      const line = data.subarray(start, nl).toString('utf8').trim();
+      start = nl + 1;
+      if (!line) continue;
+      try { consumeRecord(st, JSON.parse(line)); } catch (e) { /* 单行损坏不影响其余 */ }
+    }
+    st.remainder = Buffer.from(data.subarray(start));
+  }
+
+  refreshNow(sessionId) {
+    const entry = this._stateFor(sessionId);
+    if (!entry) return null;
+    this._refresh(entry);
+    return entry.state;
+  }
+
+  /* -------------------------------------------------------------- 指标 */
+  computeStats(sessionId) {
+    const sid = String(sessionId || '').trim();
+    const generatedAt = Date.now();
+    if (!sid) return { ok: false, reason: 'no_session', generatedAt };
+    const state = this.refreshNow(sid);
+    if (!state) {
+      return { ok: false, reason: 'session_file_not_found', sessionId: sid, generatedAt };
+    }
+    let input = 0, output = 0, cached = 0;
+    let speedOut = 0, speedDur = 0;
+    let usageSteps = 0;
+    for (const step of state.steps.values()) {
+      if (step.usage) {
+        input += step.usage.input;
+        output += step.usage.output;
+        cached += step.usage.cached;
+        usageSteps += 1;
+        const dur = (step.end - step.start) / 1000;
+        if (dur > 0.05 && step.usage.output > 0) {
+          speedOut += step.usage.output;
+          speedDur += dur;
+        }
+      }
+    }
+    const meta = this._sessionMeta(sid) || {};
+    const cred = this._credits(sid);
+    const totalTokens = input + output;
+    const working = meta.status === 'working' || meta.status === 'running';
+    return {
+      ok: true,
+      sessionId: sid,
+      title: meta.custom_title || meta.title || '',
+      status: meta.status || '',
+      working,
+      rounds: state.rounds,
+      steps: state.steps.size,
+      usageSteps,
+      tps: speedDur > 0.05 ? round(speedOut / speedDur, 1) : null,
+      totalTokens,
+      inputTokens: input,
+      outputTokens: output,
+      cachedTokens: cached,
+      cacheHitRate: input > 0 ? round((cached / input) * 100, 2) : null,
+      credits: cred.credits,
+      contextUsed: cred.contextUsed,
+      contextSize: cred.contextSize,
+      genSeconds: round(speedDur, 1),
+      generatedAt,
+    };
+  }
+
+  /** 给预览/调试用的紧凑统计（不含大字段） */
+  getStats(sessionId) {
+    return this.computeStats(sessionId || this.getActiveSessionId());
+  }
+}

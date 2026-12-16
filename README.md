@@ -1,0 +1,189 @@
+# wb-statbar
+
+> 给 WorkBuddy 桌面端的输入框加一行贴边状态条：**轮次 / 步数 · tok/s · 会话总 token · 会话总积分 · 缓存命中率**。  
+> 全部来自本机文件的只读采集，不联网、不上传、不修改安装包。
+
+![WorkBuddy 真机效果](assets/live-workbuddy-bar.png)
+
+**中文** | [English](README.en.md) · [MIT](LICENSE) · 已验证 WorkBuddy 桌面端 5.12.3（Windows + macOS）
+
+一行真实读数长这样：
+
+```
+● 13 轮 · 180 步 | 96.0 tok/s | 53.2M tok | 207.36 积分 | 缓存 97.5%
+```
+
+> 非官方第三方工具，与腾讯 / WorkBuddy / CodeBuddy 无任何关联。
+
+## 为什么做
+
+WorkBuddy 自带的上下文用量只显示当前窗口占比，看不到「这个会话一共用了多少 token / 积分、跑得多快、缓存命中多少」；会话轨迹要右键翻菜单，第三方工具要么没有官方效果图、要么要改 `app.asar` 或附带一大堆账号管理功能。
+
+wb-statbar 只做一件事：在输入框卡片下沿贴一行字，把五项指标放在眼前。实现上：
+
+- **只读本地文件**：会话日志 JSONL + `workbuddy.db`，不联网、不上传
+- **不碰安装目录**：利用 WorkBuddy 原生支持的 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 环境变量开本机调试端口，CDP 注入渲染脚本
+- **零第三方依赖**：只有 Node.js 内置模块；守护进程 + 统计接口 + 注入脚本一共 4 个源文件
+- **原生观感**：位置与输入框圆角卡片对齐，文字用 WorkBuddy 自己的主题 CSS 变量，深浅色自动跟随
+
+## 效果
+
+| WorkBuddy 真机（深色） | 预览页 · 深色 |
+|---|---|
+| ![真机](assets/live-workbuddy-bar.png) | ![preview dark](assets/preview-dark.png) |
+
+预览页浅色：
+
+![preview light](assets/preview-light.png)
+
+## 五项指标口径
+
+| 显示 | 含义 | 数据来源 |
+|---|---|---|
+| `N 轮 · M 步` | **轮次** = 会话里用户消息条数（含进行中的这一轮）；**步数** = 模型调用步数，按 `(conversationRequestId, stepSeq)` 去重（含进行中步骤） | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
+| `xx.x tok/s` | **会话平均输出速度** = 已结算步骤的输出 token 总数 ÷ 这些步骤的生成耗时之和。单步耗时 = 上一条工具结果 / 用户消息结束 → 本步最后一条记录；已剔除工具执行与等待。不是瞬时滑窗速度 | 同上，`rawUsage.completion_tokens` 与记录时间戳 |
+| `53.2M tok` | **会话总 token** = Σ `prompt_tokens` + Σ `completion_tokens`，逐模型步累加（输入含缓存命中部分） | 同上，`providerData.rawUsage` |
+| `207.36 积分` | **会话总积分** = `session_usage.credit_json` 各请求求和。积分流式累加，本轮未结算时数字会继续上涨，结算后才定稿 | `~/.workbuddy/workbuddy.db`（只读打开） |
+| `缓存 97.5%` | **prompt 缓存命中率** = Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`；向下取整到 1 位小数（99.96% 显示 99.9%，不四舍五入成 100%） | 同会话 JSONL |
+
+细节：
+
+- 悬停状态条可看到以上各项的明细（完整 tooltip 由 `inject.js` 生成）。
+- 会话 `working` 时左侧状态点呼吸；数据超过 12 秒未更新会变淡；新会话（0 轮 0 步）或守护断连时自动隐藏。
+- 不单独统计子代理独立会话日志中的 token / 步数（见[已知限制](#已知限制与风险)）。
+
+## 安装
+
+前置：Windows 10/11 或 macOS + WorkBuddy 桌面端（实测 5.12.3）。Node ≥ 22.5（`node:sqlite` 依赖）；WorkBuddy 自带 Node 22 可直接使用。
+
+```bash
+git clone https://github.com/Utada1015/wb-statbar.git
+cd wb-statbar
+node setup.mjs
+```
+
+### Windows
+
+若 `node` 不在 PATH，可用 WorkBuddy 自带的 Node：
+
+```powershell
+$node = (Get-ChildItem "$env:USERPROFILE\.workbuddy\binaries\node\versions" -Directory |
+  Sort-Object Name -Descending | Select-Object -First 1).FullName + "\node.exe"
+& $node .\setup.mjs
+```
+
+Windows 安装脚本会做四件事：
+
+1. 复制程序到 `%USERPROFILE%\.workbuddy\wb-statbar\`
+2. 写用户环境变量 `WORKBUDDY_REMOTE_DEBUGGING_PORT=9340`（WorkBuddy 主进程原生支持，据此带 `--remote-debugging-port` 启动）
+3. 注册登录计划任务 `WorkBuddy-StatBar`（任务计划程序托管守护，脱离调用方进程树）
+4. 把 `WorkBuddy-StatBar.vbs` 放入 `shell:startup` 作冗余自启；两个入口同时拉起时靠 9341 健康检查 / `EADDRINUSE` 自动让位
+
+### macOS
+
+macOS 安装脚本会做四件事：
+
+1. 复制程序到 `~/.workbuddy/wb-statbar/`
+2. 用 `launchctl setenv` 设置 `WORKBUDDY_REMOTE_DEBUGGING_PORT=9340`（当前登录会话立即生效），并写入 `~/Library/LaunchAgents/com.workbuddy.statbar.env.plist` 保证下次登录自动恢复
+3. 追加一行 `export` 到 `~/.zprofile`（仅让终端子进程继承；GUI 应用依靠 launchctl）
+4. 写入 `~/Library/LaunchAgents/com.workbuddy.statbar.daemon.plist`（`RunAtLoad` + `KeepAlive`）并加载，守护进程常驻
+
+**然后必须把 WorkBuddy 完全退出（含菜单栏图标）再重新打开**，新进程才会带上调试端口；守护每 1.5 秒自动接管页面并刷新状态条。
+
+> macOS 提示：如果重启后状态条没出现，先用 `node setup.mjs --status` 确认守护与环境变量都已就绪，再用 `node agent.mjs --stats` 确认采集本身正常。状态条依赖你这版 WorkBuddy 读取 `WORKBUDDY_REMOTE_DEBUGGING_PORT`；采集与预览页不依赖该变量。
+
+验证安装状态与卸载：
+
+```bash
+node setup.mjs --status      # 环境变量 / 自启项 / 守护 / health
+node setup.mjs --uninstall   # 停守护、删自启、移除环境变量（保留程序文件）
+```
+
+卸载后同样需要重启一次 WorkBuddy，调试端口才会关闭。
+
+## 重启后没看到？
+
+1. 状态条在**输入框卡片下沿右侧**，贴近窗口最底部，是 13px 的一行小字。截图时只截输入框很容易把它裁在外面。
+2. 确认 WorkBuddy 是**完全退出**（托盘退出，或任务管理器里没有 `WorkBuddy-app.exe` 进程）再启动的；只关窗口不算。
+3. `node setup.mjs --status` 看 `scheduledTask`、`health.ok`、`daemonAlive`；日志在 `%USERPROFILE%\.workbuddy\wb-statbar\logs\agent.log`，正常会看到：
+
+   ```
+   调试端口 9340 已就绪，开始接管页面
+   已接管页面 WorkBuddy
+   ```
+
+4. 若曾安装其它使用 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 的工具（例如 WorkBuddy RateBar），该变量是全局单值，需要二选一。
+
+## 本地预览页
+
+不安装也能看效果：用 Chrome / Edge 打开 [`preview.html`](preview.html)。
+
+- 直接加载真实的 `inject.js` 渲染，不是另画的示意图
+- 右上角可切换**深色 / 浅色**，以及四种场景：**快照 / 实时模拟 / 新会话 / 断连**
+- 数据为虚构演示值，不读取任何本机会话
+
+## 工作原理
+
+```
+~/.workbuddy/projects/*/<sessionId>.jsonl ─┐
+                                           ├─▶ collector.mjs（只读、增量）
+~/.workbuddy/workbuddy.db ─────────────────┘          │
+                                                      ▼
+                                        agent.mjs（守护进程）
+                                        · 127.0.0.1:9341 /health /api/stats
+                                        · 127.0.0.1:9340 CDP 注入 + 每 1.5s 推送
+                                                      │
+                                                      ▼
+WorkBuddy 渲染进程  ◀── inject.js（fixed 定位输入框下沿、渲染状态条）
+```
+
+| 文件 | 职责 |
+|---|---|
+| `collector.mjs` | 增量解析会话 JSONL；只读查询 `workbuddy.db`；计算五项指标 |
+| `agent.mjs` | 守护进程：等待 9340 调试端口、CDP 接管页面、注入与推送、本机统计接口、`--stats` / `--eval` / `--once` |
+| `inject.js` | 注入渲染进程：读事件桥拿当前会话 id、找输入框卡片、贴在卡片下沿渲染、tooltip、隐藏/变淡状态 |
+| `setup.mjs` | 安装 / 卸载 / 状态：复制、写环境变量、注册计划任务（Win）/ LaunchAgent（macOS）、启停守护 |
+| `guard.vbs` | Windows 开机自启模板（安装时写入绝对路径，纯 ASCII） |
+| `preview.html` | 高保真演示页（真实 `inject.js` + 虚构数据） |
+| `docs/architecture.md` | 数据口径、数据结构、注入与持久化设计的详细说明 |
+
+调试命令：
+
+```powershell
+node agent.mjs --stats                                   # 打印当前会话指标 JSON（不依赖 CDP）
+node agent.mjs --stats --session <sessionId>             # 指定会话
+node agent.mjs --eval "JSON.stringify(window.__wbStatbar.state)"   # 在 WorkBuddy 页面里查状态条状态
+node agent.mjs --once                                    # 只注入并推一次
+node agent.mjs --daemon --verbose                        # 前台常驻 + 详细日志
+```
+
+## 隐私与安全
+
+- **只读**：仅读取 `~/.workbuddy/projects/*/<sessionId>.jsonl` 与 `~/.workbuddy/workbuddy.db`（`mode=ro` / `readOnly: true`）；不写任何会话或数据库文件。
+- **不联网**：采集、守护、注入脚本均不发起外部网络请求；统计接口只监听 `127.0.0.1:9341`。
+- **会修改的东西**（全部可在 `--uninstall` 时移除）：
+  - 用户环境变量 `WORKBUDDY_REMOTE_DEBUGGING_PORT=9340`
+  - 计划任务 `WorkBuddy-StatBar`（`AtLogOn`，执行 WorkBuddy 自带 Node 运行 `agent.mjs --daemon`）
+  - `shell:startup\WorkBuddy-StatBar.vbs`
+  - `%USERPROFILE%\.workbuddy\wb-statbar\`（程序与日志）
+- **调试端口**：`--remote-debugging-port=9340` 绑定 `127.0.0.1`，但本机任意进程都能通过 CDP 连接并控制 WorkBuddy 客户端（CDP 固有属性）。介意的话不要安装或卸载后重启。
+
+## 已知限制与风险
+
+- **Windows + macOS 验证**（WorkBuddy 桌面端 5.12.3）；Linux 未测试。
+- **依赖内部数据格式**：会话 JSONL 的 `providerData.rawUsage / stepSeq / conversationRequestId`、`workbuddy.db` 的 `session_usage.credit_json`、注入依赖的 `__wbEventBridge`、DOM 类名 `.cr-input-container` 都是客户端内部实现，不是公开 API。客户端升级后字段或结构变化可能导致状态条显示 `—` / 变淡 / 隐藏；需要随版本调整 `collector.mjs` 与 `inject.js`。
+- **`tok/s` 口径**：会话平均而非实时瞬时；只统计数据已结算的步骤；`completion_tokens` 可能包含服务端回报的隐藏思考 token，因此数值可能高于纯正文速度。
+- **子代理统计**：只解析主会话的 JSONL；如果子代理写独立会话日志，其 token 与步数不计入（积分按账本求和可能仍包含）。多 Agent 重度会话的数字会偏低。
+- **积分为流式累加**：本轮未结束时数值会持续变化，结算后才定稿。
+- **环境变量冲突**：`WORKBUDDY_REMOTE_DEBUGGING_PORT` 只有一个值；和 WorkBuddy RateBar 等使用同一变量的工具互斥，后装者覆盖前者（RateBar 默认 9339，本项目 9340）。
+- **数据口径边界**：`rounds` 以用户消息条数计；`steps` 按步序号去重；非正常格式的 JSONL 行会被跳过，个别记录缺失时对应指标可能略低，不保证与官方账单的 token 完全一致（积分来自官方账本字段）。
+- **非官方工具**：不保证长期兼容；使用风险自负。
+
+## 设计参考与致谢
+
+- 输入框卡片定位思路、`__wbEventBridge` 会话 id 捕获方式、环境变量开启调试端口的做法，参考了 [baochaofan0404/workbuddy-ratebar](https://github.com/baochaofan0404/workbuddy-ratebar)（MIT）的实践；本项目代码与界面为独立实现，指标口径、守护与安装方式不同。
+- 指标口径命名（轮次 / 步数 / 会话平均 tok/s / 缓存命中率）参考了 DeepSeek Harness 与 Claude Code 状态栏生态的常见定义。
+
+## License
+
+[MIT](LICENSE) © 2026 wb-statbar contributors

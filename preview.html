@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WorkBuddy 状态条 · 高保真预览</title>
+<style>
+  :root {
+    --font: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    --bg: #17181b;
+    --sidebar: #121316;
+    --surface: #1d1f23;
+    --surface-2: #24262b;
+    --composer: #212327;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.12);
+    --text: #eceef2;
+    --text-2: rgba(236, 238, 242, 0.72);
+    --text-3: rgba(236, 238, 242, 0.44);
+    --accent: #5b9bff;
+    --accent-soft: rgba(91, 155, 255, 0.15);
+    --bubble: #2a2d33;
+    --chip: rgba(255, 255, 255, 0.06);
+    --wb-color-text-primary: var(--text);
+    --wb-color-text-secondary: var(--text-2);
+    --wb-color-text-tertiary: var(--text-3);
+  }
+  html.light {
+    --bg: #f6f7f9;
+    --sidebar: #eef0f3;
+    --surface: #ffffff;
+    --surface-2: #f1f3f6;
+    --composer: #ffffff;
+    --border: rgba(20, 24, 32, 0.08);
+    --border-strong: rgba(20, 24, 32, 0.13);
+    --text: #1b1e24;
+    --text-2: rgba(27, 30, 36, 0.74);
+    --text-3: rgba(27, 30, 36, 0.46);
+    --accent: #2f6fed;
+    --accent-soft: rgba(47, 111, 237, 0.10);
+    --bubble: #e8ecf2;
+    --chip: rgba(20, 24, 32, 0.05);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--text);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app { display: grid; grid-template-columns: 228px minmax(0, 1fr); height: 100vh; }
+
+  /* 侧栏 */
+  .side {
+    background: var(--sidebar);
+    border-right: 0.5px solid var(--border);
+    padding: 16px 12px;
+    display: flex; flex-direction: column; gap: 14px;
+    min-height: 0;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 2px 6px 6px; }
+  .brand-mark {
+    width: 22px; height: 22px; border-radius: 7px;
+    background: var(--accent);
+    display: grid; place-items: center;
+    color: #fff; font-size: 12px; font-weight: 600;
+  }
+  html.light .brand-mark { color: #fff; }
+  .brand-name { font-size: 14px; font-weight: 600; letter-spacing: .01em; }
+  .new-task {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 10px; border-radius: 9px;
+    background: var(--accent-soft); color: var(--accent);
+    font-size: 13px; font-weight: 500;
+  }
+  .nav-label { font-size: 11px; color: var(--text-3); padding: 4px 6px 0; letter-spacing: .04em; }
+  .task {
+    padding: 8px 10px; border-radius: 8px; font-size: 12.5px; color: var(--text-2);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .task.active { background: var(--surface-2); color: var(--text); font-weight: 500; }
+  .spacer { flex: 1; }
+
+  /* 主区 */
+  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .topbar {
+    height: 48px; flex: none;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 20px;
+    border-bottom: 0.5px solid var(--border);
+    font-size: 13px; color: var(--text-2);
+  }
+  .topbar b { color: var(--text); font-weight: 500; }
+  .topbar-right { display: flex; align-items: center; gap: 8px; }
+  .pill { font-size: 11px; color: var(--text-3); padding: 2px 8px; border-radius: 999px; border: 0.5px solid var(--border); }
+
+  .chat { flex: 1; min-height: 0; overflow-y: auto; padding: 28px 24px 12px; }
+  .chat-inner { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+  .msg-user {
+    align-self: flex-end; max-width: 78%;
+    background: var(--bubble); color: var(--text);
+    padding: 10px 14px; border-radius: 14px 14px 4px 14px;
+    font-size: 13.5px; line-height: 1.65;
+  }
+  .msg-ai { max-width: 96%; font-size: 13.5px; line-height: 1.75; color: var(--text); }
+  .msg-ai p { margin: 0 0 8px; }
+  .msg-ai .muted { color: var(--text-3); font-size: 12px; }
+  .tool-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
+  .tool-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11.5px; color: var(--text-2);
+    background: var(--chip); border-radius: 6px; padding: 3px 8px;
+  }
+  .tool-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); display: inline-block; }
+
+  /* 输入区 */
+  .composer-wrap { flex: none; padding: 6px 24px 30px; }
+  .composer-inner { max-width: 760px; margin: 0 auto; }
+  .composer-card {
+    background: var(--composer);
+    border: 0.5px solid var(--border-strong);
+    border-radius: 16px;
+    padding: 12px 14px 10px;
+  }
+  textarea#mock-input {
+    display: block; width: 100%; height: 48px; resize: none;
+    border: none; outline: none; background: transparent;
+    color: var(--text); font-family: var(--font); font-size: 13.5px; line-height: 1.6;
+    padding: 0 2px;
+  }
+  textarea#mock-input::placeholder { color: var(--text-3); }
+  .composer-tools { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+  .tools-left, .tools-right { display: flex; align-items: center; gap: 8px; }
+  .tbtn {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 26px; padding: 0 10px; border-radius: 999px;
+    background: var(--chip); color: var(--text-2);
+    font-size: 12px; font-family: var(--font);
+  }
+  .tbtn.plus { width: 26px; padding: 0; justify-content: center; font-size: 16px; line-height: 1; }
+  .tbtn.model { color: var(--text); font-weight: 500; }
+  .tbtn.model span { color: var(--text-3); font-weight: 400; }
+  .composer-foot {
+    margin-top: 6px; min-height: 16px;
+    font-size: 12px; line-height: 16px; color: var(--text-3);
+  }
+
+  /* 预览控制条（仅演示页） */
+  .controls {
+    position: fixed; right: 16px; top: 10px; z-index: 10;
+    display: flex; align-items: center; gap: 8px;
+    background: var(--surface); border: 0.5px solid var(--border-strong);
+    border-radius: 10px; padding: 6px 8px;
+    box-shadow: 0 6px 22px rgba(0, 0, 0, .22);
+  }
+  html.light .controls { box-shadow: 0 6px 22px rgba(20, 30, 50, .10); }
+  .ctrl-label { font-size: 11px; color: var(--text-3); padding: 0 4px; white-space: nowrap; }
+  .seg { display: inline-flex; background: var(--chip); border-radius: 7px; padding: 2px; gap: 2px; }
+  .seg button {
+    appearance: none; border: none; background: transparent; cursor: pointer;
+    font-family: var(--font); font-size: 11.5px; color: var(--text-2);
+    padding: 4px 8px; border-radius: 5px; white-space: nowrap;
+  }
+  .seg button.on { background: var(--accent); color: #fff; font-weight: 500; }
+  html.light .seg button.on { color: #fff; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><div class="brand-mark">W</div><div class="brand-name">WorkBuddy</div></div>
+    <div class="new-task"><span>＋</span><span>新建任务</span></div>
+    <div class="nav-label">任务</div>
+    <div class="task">整理本周会议纪要</div>
+    <div class="task active">状态条效果演示</div>
+    <div class="task">重构登录鉴权模块</div>
+    <div class="task">排查导出报表异常</div>
+    <div class="task">优化首页加载速度</div>
+    <div class="spacer"></div>
+    <div class="nav-label">今日已用 38.60 积分</div>
+  </aside>
+
+  <section class="main">
+    <header class="topbar">
+      <div><b>状态条效果演示</b> &nbsp;<span class="pill">Craft</span></div>
+      <div class="topbar-right"><span class="pill">完全权限</span><span class="pill">DeepSeek-V4.1-Flash</span></div>
+    </header>
+
+    <div class="chat">
+      <div class="chat-inner">
+        <div class="msg-user">看看现在这个对话已经用了多少 token、多少积分，速度怎么样？</div>
+        <div class="msg-ai">
+          <div class="tool-row">
+            <span class="tool-chip"><i></i>读取 workbuddy.db</span>
+            <span class="tool-chip"><i></i>解析会话 JSONL</span>
+            <span class="tool-chip"><i></i>汇总 86 步</span>
+          </div>
+          <p>状态条贴在输入框卡片下沿右侧：轮次与步数、会话平均 tok/s、累计 token、累计积分、缓存命中率五项并排显示，数值每 1.5 秒从本机账本刷新一次。</p>
+          <p class="muted">数据全部来自本机只读采集，不联网、不上传；鼠标悬停可看每一项的计算口径。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer-wrap">
+      <div class="composer-inner">
+        <div class="composer-card" id="composer-card">
+          <textarea id="mock-input" rows="2" placeholder="发消息或创建任务，/ 调用指令，@ 文件或对话"></textarea>
+          <div class="composer-tools">
+            <div class="tools-left">
+              <span class="tbtn plus">＋</span>
+              <span class="tbtn">完全权限</span>
+            </div>
+            <div class="tools-right">
+              <span class="tbtn model">DeepSeek-V4.1-Flash <span>▾</span></span>
+            </div>
+          </div>
+        </div>
+        <div class="composer-foot">内容由 AI 生成，请核实重要信息</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="controls" role="group" aria-label="预览控制（仅演示页）">
+  <span class="ctrl-label">预览控制</span>
+  <div class="seg" id="seg-theme">
+    <button data-theme="dark" class="on">深色</button>
+    <button data-theme="light">浅色</button>
+  </div>
+  <div class="seg" id="seg-scenario">
+    <button data-scene="snapshot" class="on">快照</button>
+    <button data-scene="live">实时模拟</button>
+    <button data-scene="empty">新会话</button>
+    <button data-scene="offline">断连</button>
+  </div>
+</div>
+
+<script>
+  // 演示页：模拟 WorkBuddy 暴露给渲染进程的事件桥（虚构会话 id，仅用于让 inject.js 绑定）
+  var DEMO_SESSION = '00000000-0000-4000-8000-000000000001';
+  window.__wbEventBridge = function (cb) {
+    setTimeout(function () {
+      try { cb('wb:conversation:requestUpdate', { conversationId: DEMO_SESSION }); } catch (e) {}
+    }, 30);
+    return function () {};
+  };
+</script>
+<script src="inject.js"></script>
+<script>
+(function () {
+  // 演示页用虚构快照（与任何真实会话无关）
+  var SAMPLE = {
+    ok: true, sessionId: DEMO_SESSION, title: '状态条效果演示', status: 'working', working: true,
+    rounds: 12, steps: 86, usageSteps: 86,
+    tps: 72.4,
+    totalTokens: 4822600, inputTokens: 4780000, outputTokens: 42600, cachedTokens: 4436000,
+    cacheHitRate: 92.8, credits: 38.60, genSeconds: 588.4
+  };
+  var data = JSON.parse(JSON.stringify(SAMPLE));
+  var scene = 'snapshot';
+  var simTimer = 0;
+
+  function push() {
+    if (!window.__wbStatbar) return;
+    window.__wbStatbar.update(JSON.parse(JSON.stringify(data)));
+  }
+
+  function simulateStep() {
+    var outAdd = 900 + Math.floor(Math.random() * 2200);
+    var inAdd = 330000 + Math.floor(Math.random() * 40000);
+    var cacheAdd = Math.round(inAdd * (0.955 + Math.random() * 0.02));
+    data.steps += (Math.random() < 0.35 ? 2 : 1);
+    data.usageSteps = data.steps;
+    data.outputTokens += outAdd;
+    data.inputTokens += inAdd;
+    data.cachedTokens += cacheAdd;
+    data.totalTokens = data.inputTokens + data.outputTokens;
+    data.genSeconds = Math.round((data.genSeconds + 11 + Math.random() * 9) * 10) / 10;
+    data.tps = Math.round((data.outputTokens / data.genSeconds) * 10) / 10;
+    data.cacheHitRate = Math.round((data.cachedTokens / data.inputTokens) * 10000) / 100;
+    if (Math.random() < 0.55) data.credits = Math.round((data.credits + 0.7 + Math.random() * 2.1) * 100) / 100;
+    data.working = true;
+    data.status = 'working';
+    push();
+  }
+
+  function setScene(next) {
+    scene = next;
+    if (simTimer) { clearInterval(simTimer); simTimer = 0; }
+    if (scene === 'snapshot') {
+      data = JSON.parse(JSON.stringify(SAMPLE));
+      push();
+    } else if (scene === 'live') {
+      data = JSON.parse(JSON.stringify(SAMPLE));
+      push();
+      simTimer = setInterval(simulateStep, 1500);
+    } else if (scene === 'empty') {
+      data = {
+        ok: true, sessionId: 'demo-empty-session', title: '新会话', status: 'active', working: false,
+        rounds: 0, steps: 0, usageSteps: 0, tps: null, totalTokens: 0, inputTokens: 0, outputTokens: 0,
+        cachedTokens: 0, cacheHitRate: null, credits: 0, genSeconds: 0
+      };
+      push();
+    } else if (scene === 'offline') {
+      data = { ok: false, reason: 'demo_offline' };
+      push();
+    }
+  }
+
+  document.querySelectorAll('#seg-scenario button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('#seg-scenario button').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      setScene(b.getAttribute('data-scene'));
+    });
+  });
+  document.querySelectorAll('#seg-theme button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('#seg-theme button').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      var light = b.getAttribute('data-theme') === 'light';
+      document.documentElement.classList.toggle('light', light);
+      document.documentElement.classList.toggle('dark', !light);
+    });
+  });
+
+  // 等 inject.js 初始化完再推第一帧；快照场景定时续推，避免超过 12s 后被判为数据过期变淡
+  setTimeout(function () { setScene('snapshot'); }, 120);
+  setInterval(function () { if (scene === 'snapshot' && data && data.ok) push(); }, 4000);
+})();
+</script>
+</body>
+</html>
