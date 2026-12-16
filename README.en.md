@@ -67,6 +67,39 @@ The macOS installer will:
 
 > macOS tip: if the bar does not appear after a restart, run `node setup.mjs --status` to confirm the daemon and env var, then `node agent.mjs --stats` to confirm collection works. The bar depends on your WorkBuddy build honoring `WORKBUDDY_REMOTE_DEBUGGING_PORT`; collection and the preview page do not.
 
+
+#### macOS supervisor (recommended)
+
+On macOS, WorkBuddy's official updater drops `--remote-debugging-port` when restarting the client, and some builds assign a random CDP port. `supervisor.mjs` + launchd handles this for good: it discovers the real CDP port automatically, restarts the agent on crash, and reconnects on port drift.
+
+```bash
+# 1. Write a launchd plist (replace /path/to/node and /path/to/wb-statbar)
+cat > ~/Library/LaunchAgents/com.workbuddy.statbar.plist <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.workbuddy.statbar</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/node</string>
+    <string>/path/to/wb-statbar/supervisor.mjs</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+PLIST
+
+# 2. Load (sleep after bootout — an immediate bootstrap hits an I/O error)
+launchctl bootout gui/$(id -u)/com.workbuddy.statbar 2>/dev/null; sleep 3
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.workbuddy.statbar.plist
+
+# 3. Verify
+launchctl print gui/$(id -u)/com.workbuddy.statbar | grep -E 'state =|pid ='
+curl -s http://127.0.0.1:9341/health
+```
+
+`/path/to/node` can be WorkBuddy's bundled Node (e.g. `~/.workbuddy/binaries/node/versions/<ver>/bin/node`); `/path/to/wb-statbar` is this repo. Logs: `logs/supervisor.log` under the run directory.
+
 ```bash
 node setup.mjs --status      # env var / autostart / daemon / health
 node setup.mjs --uninstall   # stop daemon, remove autostart, clear env var

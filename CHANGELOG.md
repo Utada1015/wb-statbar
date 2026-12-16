@@ -2,6 +2,23 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.0.1] - 2026-12-16
+
+macOS 实战加固：新增自动发现 CDP 端口的常驻 supervisor，扛住客户端重启与端口漂移。
+
+### 新增
+
+- **`supervisor.mjs`（macOS 常驻守护）**：自动扫描本机监听端口、认 WorkBuddy 的 `app.asar` 页面锁定真实 CDP 端口（不写死 9340/9222），拉起 `agent.mjs`；端口变化或 agent 崩溃时自动重启。以 `/health` 接口判活，规避 detached 子进程 `exitCode` 在外部 kill 后失准的问题。供 launchd 直接托管（node 跑 .mjs，无 shell 依赖）。
+
+### 变更
+
+- **macOS 安装说明**：从「写死端口 + LaunchAgent」升级为「supervisor 自动发现端口 + LaunchAgent」，应对 WorkBuddy 官方更新器重启丢 `--remote-debugging-port`、以及部分版本 CDP 端口随机分配的情况。
+- 文档补充 macOS 真机验证与排障命令。
+
+### 验证
+
+- macOS 27.3（arm64）+ WorkBuddy 5.12.3：launchd 托管 supervisor 登录自启；实测 `kill -9` agent 后 4 秒内自动拉起新进程；CDP 端口漂移后自动重连；状态条持续可见、每 1.5 秒刷新。
+
 ## [1.0.0] - 2026-12-16
 
 首个公开版本。

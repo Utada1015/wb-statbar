@@ -92,6 +92,39 @@ macOS 安装脚本会做四件事：
 
 > macOS 提示：如果重启后状态条没出现，先用 `node setup.mjs --status` 确认守护与环境变量都已就绪，再用 `node agent.mjs --stats` 确认采集本身正常。状态条依赖你这版 WorkBuddy 读取 `WORKBUDDY_REMOTE_DEBUGGING_PORT`；采集与预览页不依赖该变量。
 
+
+#### macOS 常驻守护（推荐）
+
+macOS 上 WorkBuddy 官方更新器重启客户端时会丢掉 `--remote-debugging-port`，部分版本的 CDP 端口还会随机分配。用 `supervisor.mjs` 配合 launchd 可以彻底托管这件事——它自动发现真实 CDP 端口，agent 崩溃自动重启，端口漂移自动重连：
+
+```bash
+# 1. 写 launchd 配置（把 <HOME> 换成你的家目录，或用 $HOME 展开后写入绝对路径）
+cat > ~/Library/LaunchAgents/com.workbuddy.statbar.plist <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.workbuddy.statbar</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/node</string>
+    <string>/path/to/wb-statbar/supervisor.mjs</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+PLIST
+
+# 2. 加载（注意 bootout 后要 sleep，紧接着 bootstrap 会撞 I/O error）
+launchctl bootout gui/$(id -u)/com.workbuddy.statbar 2>/dev/null; sleep 3
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.workbuddy.statbar.plist
+
+# 3. 验证
+launchctl print gui/$(id -u)/com.workbuddy.statbar | grep -E 'state =|pid ='
+curl -s http://127.0.0.1:9341/health
+```
+
+`/path/to/node` 可用 WorkBuddy 自带的 Node（如 `~/.workbuddy/binaries/node/versions/<版本>/bin/node`），`/path/to/wb-statbar` 是本仓库路径。排障看 `~/.workbuddy/wb-statbar/logs/supervisor.log`（若从仓库目录运行则日志在仓库的 `logs/`）。
+
 验证安装状态与卸载：
 
 ```bash

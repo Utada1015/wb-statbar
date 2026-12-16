@@ -108,6 +108,16 @@ Token 用量从记录中按优先级提取：
 - **HTTP**：`GET /health`（pid、端口、wbHome）；`GET /api/stats?id=`（缺省取最近活跃会话）；`Access-Control-Allow-Origin: *`，`Cache-Control: no-store`。
 - **CLI**：`--daemon`、`--once`、`--eval <expr>`、`--stats [--session id]`、`--verbose`，以及 `--port / --api-port / --wb-home`。
 
+
+### 3.1 macOS supervisor（1.0.1+）
+
+`supervisor.mjs` 是可选的常驻层，专为 macOS 设计，由 launchd 托管（`RunAtLoad` + `KeepAlive`）。它解决了两个真机问题：
+
+- **CDP 端口漂移**：WorkBuddy 官方更新器重启会丢 `--remote-debugging-port`；部分版本端口随机分配。supervisor 用 `lsof` 列本机监听端口，并发探测 `/json/list`，认 `WorkBuddy.app/Contents/Resources/app.asar` 页面锁定真实端口。
+- **agent 崩溃自愈**：判活用 `GET /health`（而非 detached 子进程的 `exitCode`——外部 `kill -9` 后该字段可能仍为 null）。每 3 秒巡检，agent 不在或端口变化就重启它。
+
+实测（macOS 27.3 / WorkBuddy 5.12.3）：`kill -9` agent 后 4 秒内拉起新进程；launchd 服务 `state=running`；状态条 `visible/live/fresh=true`。
+
 ## 4. 注入与界面（inject.js）
 
 - **会话 id**：只读订阅 `window.__wbEventBridge(cb)`，仅识别 `channel` 以 `wb:conversation:` 开头的帧并从 `payload.conversationId` 取 id；换会话时先隐藏旧数据等待新推送，并写入 `localStorage['wb-statbar:lastconv']`，重启后可先恢复上次会话。
