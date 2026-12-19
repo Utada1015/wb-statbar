@@ -1,7 +1,9 @@
 /* ============================================================================
  * wb-statbar · 输入框下沿状态条（WorkBuddy 渲染进程注入脚本）
  *
- * 位置：输入框卡片下沿右侧贴边（fixed 定位，不修改宿主 DOM 结构）
+ * 位置：输入框卡片下沿，左右两组贴边（左：轮次步数 · tok/s；右：token · 积分 · 缓存），
+ *       中间空出来给 WorkBuddy 官方居中的「内容由 AI 生成，请核实重要信息」提示，互不遮挡。
+ *       固定定位，不修改宿主 DOM 结构
  * 指标：轮次 · 步数 │ tok/s │ 会话总 token │ 会话总积分 │ 缓存命中率
  *
  * 数据全部由本机守护进程 agent.mjs 计算后经 CDP 推入（window.__wbStatbar.update）。
@@ -35,13 +37,22 @@
   };
 
   /* ------------------------------------------------------- 会话 id 捕获 */
-  try {
-    const prev = localStorage.getItem(LAST_KEY);
-    if (prev && typeof prev === 'string' && prev.length >= 8) S.sessionId = prev;
-  } catch (e) { /* ignore */ }
+  // 新建任务 / 首页（WorkBuddy 用 main.wb-home-route 渲染）没有绑定任何会话：
+  // 此时不能沿用 lastconv 或最近活跃会话，否则会把上一个会话的读数带过来。
+  function isHomeContext() {
+    try { return !!document.querySelector('.wb-home-route'); } catch (e) { return false; }
+  }
+  if (!isHomeContext()) {
+    try {
+      const prev = localStorage.getItem(LAST_KEY);
+      if (prev && typeof prev === 'string' && prev.length >= 8) S.sessionId = prev;
+    } catch (e) { /* ignore */ }
+  }
 
   function bindSession(id) {
-    if (typeof id !== 'string' || id.length < 8 || id === S.sessionId) return;
+    if (typeof id !== 'string' || id.length < 8) return;
+    if (isHomeContext()) return; // 新建会话首页：忽略残留/历史事件
+    if (id === S.sessionId) return;
     S.sessionId = id;
     S.lastPush = 0;
     // 换会话：先藏起旧数字，等 agent 推来新会话的数据
@@ -94,12 +105,14 @@
 
   /* ---------------------------------------------------------------- 样式 */
   const CSS = `
-  .wbsb{position:fixed;z-index:2147483000;display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;
-    column-gap:7px;row-gap:1px;font-family:inherit;font-size:var(--wbsb-fs,13px);line-height:var(--wbsb-lh,18px);letter-spacing:.01em;
-    font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right;user-select:none;pointer-events:auto;cursor:default;
+  .wbsb{position:fixed;z-index:2147483000;display:flex;align-items:center;justify-content:space-between;
+    column-gap:10px;font-family:inherit;font-size:var(--wbsb-fs,13px);line-height:var(--wbsb-lh,18px);letter-spacing:.01em;
+    font-variant-numeric:tabular-nums;white-space:nowrap;user-select:none;pointer-events:auto;cursor:default;
     color:var(--wb-color-text-secondary,rgba(150,150,150,.92));transition:opacity .18s ease}
+  .wbsb--solo{justify-content:flex-end;column-gap:7px}
   .wbsb--hidden{opacity:0!important;visibility:hidden;pointer-events:none}
   .wbsb--stale{opacity:.42}
+  .wbsb__group{display:inline-flex;align-items:center;column-gap:7px;white-space:nowrap;flex:none}
   .wbsb__seg{display:inline-flex;align-items:center;gap:3px}
   .wbsb__num{font-weight:500;color:var(--wb-color-text-primary,rgba(230,230,230,.95))}
   .wbsb--live .wbsb__num{color:var(--wb-color-text-primary,rgba(230,230,230,.95))}
@@ -127,18 +140,21 @@
     root.setAttribute('aria-live', 'off');
     root.setAttribute('aria-label', 'WorkBuddy 会话状态条');
     root.innerHTML = [
+      '<span class="wbsb__group wbsb__group--left">',
       '<span class="wbsb__seg"><i class="wbsb__dot"></i>',
       '<span class="wbsb__num" data-k="rounds">—</span><span data-k="ru">轮</span>',
       '<span>·</span>',
       '<span class="wbsb__num" data-k="steps">—</span><span data-k="su">步</span></span>',
       '<span class="wbsb__sep">|</span>',
       '<span class="wbsb__seg"><span class="wbsb__num" data-k="tps">—</span><span>tok/s</span></span>',
-      '<span class="wbsb__sep">|</span>',
+      '</span>',
+      '<span class="wbsb__group wbsb__group--right">',
       '<span class="wbsb__seg"><span class="wbsb__num" data-k="tok">—</span><span>tok</span></span>',
       '<span class="wbsb__sep">|</span>',
       '<span class="wbsb__seg"><span class="wbsb__num" data-k="credits">—</span><span>积分</span></span>',
       '<span class="wbsb__sep">|</span>',
       '<span class="wbsb__seg"><span>缓存</span><span class="wbsb__num" data-k="cache">—</span></span>',
+      '</span>',
     ].join('');
     (document.body || document.documentElement).appendChild(root);
     S.root = root;
@@ -191,21 +207,33 @@
     };
   }
 
+  // 状态条与输入框卡片下沿同宽（左右各内缩 4px），左右两组贴边、中间留给官方居中的 AI 提示。
+  // 卡片过窄（< 640px）时，两侧放不下两组，退回到卡片右下角单行右对齐。
   function applyPosition(rect) {
     const root = S.root;
     if (!root) return;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const right = Math.max(8, vw - rect.right + 4);
-    const maxW = Math.max(220, Math.min(rect.width - 8, vw - 16));
-    root.style.maxWidth = maxW + 'px';
-    const barH = root.offsetHeight || 16;
+    const split = rect.width >= 640;
+    root.classList.toggle('wbsb--solo', !split);
+    if (split) {
+      const left = Math.max(8, Math.min(rect.left + 4, vw - 16));
+      const width = Math.max(220, Math.min(rect.width - 8, vw - left - 8));
+      root.style.left = left + 'px';
+      root.style.width = width + 'px';
+      root.style.right = 'auto';
+      root.style.maxWidth = 'none';
+    } else {
+      root.style.left = 'auto';
+      root.style.width = 'auto';
+      root.style.maxWidth = Math.max(220, Math.min(rect.width - 8, vw - 16)) + 'px';
+      root.style.right = Math.max(8, vw - rect.right + 4) + 'px';
+    }
+    const barH = root.offsetHeight || 18;
     let top = rect.bottom + 4;
     // 输入框贴底、下方没有余量时，落到窗口最下沿
     if (top + barH > vh - 4) top = Math.max(2, vh - barH - 6);
     root.style.top = top + 'px';
-    root.style.right = right + 'px';
-    root.style.left = 'auto';
     root.style.bottom = 'auto';
   }
 
@@ -254,6 +282,12 @@
     try {
       hookBridge();
       if (!S.root) return;
+      // 新建任务 / 首页：清掉旧会话 id 并隐藏状态条，避免把上一个会话的读数带过来
+      if (isHomeContext()) {
+        S.sessionId = '';
+        S.root.classList.add('wbsb--hidden');
+        return;
+      }
       const rect = findComposerRect();
       if (!rect || rect.width < 200) {
         S.root.classList.add('wbsb--hidden');
@@ -281,6 +315,11 @@
     build: BUILD,
     update(stats) {
       S.lastPush = Date.now();
+      if (isHomeContext()) {
+        S.data = null;
+        if (S.root) S.root.classList.add('wbsb--hidden');
+        return;
+      }
       if (!stats || !stats.ok) {
         S.data = null;
         if (S.root) S.root.classList.add('wbsb--hidden');
@@ -289,7 +328,8 @@
       S.data = stats;
       paint();
     },
-    getSession() { return S.sessionId || ''; },
+    isHome() { return isHomeContext(); },
+    getSession() { return isHomeContext() ? '' : (S.sessionId || ''); },
     setSession(id) { bindSession(id); },
     remount() {
       if (!S.root || !document.body.contains(S.root)) {

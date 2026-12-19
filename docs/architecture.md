@@ -16,7 +16,7 @@
                                    ▼
   agent.mjs（守护进程）
    ├─ HTTP 127.0.0.1:9341   /health /api/stats?id=<sessionId>
-   ├─ 等待 CDP 127.0.0.1:9340（由 WORKBUDDY_REMOTE_DEBUGGING_PORT 触发）
+   ├─ 等待各 profile 的 CDP 端口（Windows：--port 0 扫描本机回环监听端口，用页面 accountSnapshot.uid 匹配 profile 的 sessions.user_id；macOS：supervisor 自动发现）
    └─ 每个页面 target 一条 WebSocket：Runtime.evaluate 注入 + 每 1.5s 推送
                                    │
                                    ▼
@@ -98,9 +98,12 @@ Token 用量从记录中按优先级提取。**总量按 request 去重**：同�
 
 ## 3. 守护进程（agent.mjs）
 
-- **端口**：CDP `9340`（`--port`）、统计 API `9341`（`--api-port`）。均绑定 `127.0.0.1`。
+- **端口**：统计 API `9341`（`--api-port`），CDP 端口两种模式（`--port`）：
+  - 固定端口（默认 `9340`，如 macOS）：等 `127.0.0.1:9340` 就绪；
+  - **自动发现 + 多 profile**（Windows 安装器传 `--port 0`）：环境变量 `WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 让每个 WorkBuddy 实例各拿一个 Chromium 随机调试端口。实测 WorkBuddy/Electron 在随机端口模式下**不会**写 `DevToolsActivePort` 文件（macOS 版由 `supervisor.mjs` 用 `lsof` 扫端口兜住），所以 Windows 版同样改为扫描：`netstat -ano -p tcp` 列出本机回环监听端口 → 并发请求 `/json/list`，筛出 URL 含 `app.asar` / `renderer/index.html` 的 WorkBuddy 页面 → 从页面 URL 的 `accountSnapshot`（多层编码的 JSON）里解出 `uid`；同时守护启动时用 `discoverProfileHomes()` 找齐同机 profile（`--wb-home` 主 profile、真实用户目录下的 `.workbuddy`、`WorkBuddy*\<子目录>\.workbuddy`、以及 `--extra-homes` / `WB_STATBAR_EXTRA_HOMES`），并从每个 profile 的 `sessions` 表取 `user_id` 集合。扫描结果按 `uid ∈ profile.user_id` 把端口认领到对应 profile 实例 `{ home, label, collector, port, conns, uids }`；每 1.8s（有实例未连上）或 5s 重扫，端口漂移/实例重启时自动切换并重建连接。未匹配到 uid 的 profile 会定期刷新账本里的 uid；账本尚无任何 uid 时仅在只剩一个未认领端口时兜底。这样同时开多个 WorkBuddy（不同账号/profile）时每个窗口各显示自己 profile 的状态条与数据，互不抢占、互不串台。`/health` 返回 `profiles` 与 `instances[]`（各自的 `wbHome / label / cdpPort / pages`）。
+  - 均绑定 `127.0.0.1`。
 - **单实例**：启动时探测 `http://127.0.0.1:9341/health`，已有实例即退出；`apiServer` 监听报 `EADDRINUSE` 也会退出。不使用 `process.kill(pid, 0)`（Windows 下实测可能阻塞）。
-- **等待调试端口**：轮询 `GET /json/version`；WorkBuddy 退出/重启导致端口断开时，关闭全部连接并回到等待状态。
+- **等待调试端口**：轮询本实例端口的 `GET /json/version`；WorkBuddy 退出/重启导致端口断开时，关闭全部连接并回到等待状态（自动发现模式下一次扫描同时完成发现、匹配与端口漂移更新）。
 - **target 过滤**：`/json/list` 中 `type === 'page'`，排除 `about:blank`、`devtools://`、截图编辑器等，保留 URL 含 `index.html` 或标题含 `WorkBuddy` 的页面。
 - **接管**：每个 target 建立 WebSocket → `Page.enable` → `Page.addScriptToEvaluateOnNewDocument(source)`（覆盖后续刷新）→ `Runtime.evaluate` 探测/补注。`inject.js` 中的 `__WBSB_BUILD__` 替换为源码 SHA-1 前 12 位，作为构建指纹；页面实例与磁盘指纹不一致时重注入。
 - **热更新**：每 4 秒重读 `inject.js`，hash 变化时重建全部连接并重新注入。
@@ -120,9 +123,10 @@ Token 用量从记录中按优先级提取。**总量按 request 去重**：同�
 
 ## 4. 注入与界面（inject.js）
 
-- **会话 id**：只读订阅 `window.__wbEventBridge(cb)`，仅识别 `channel` 以 `wb:conversation:` 开头的帧并从 `payload.conversationId` 取 id；换会话时先隐藏旧数据等待新推送，并写入 `localStorage['wb-statbar:lastconv']`，重启后可先恢复上次会话。
+- **会话 id**：只读订阅 `window.__wbEventBridge(cb)`，仅识别 `channel` 以 `wb:conversation:` 开头的帧并从 `payload.conversationId` 取 id；换会话时先隐藏旧数据等待新推送，并写入 `localStorage['wb-statbar:lastconv']`，重启后可先恢复上次会话。**新建任务 / 首页**（`main.wb-home-route`，没有任何已绑定会话）不恢复 lastconv、忽略残留事件，`tick()` 清空会话 id 并隐藏状态条，`getSession()` 返回空、`isHome()` 返回 true；守护侧 `pushOnceTo` 在 `home=true` 且无会话 id 时推送 `{ ok:false, reason:'new_conversation' }`，不回退最近活跃会话。
 - **定位**：选择器 `textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]`，过滤不可见/过小/屏幕外元素，取最靠下且最宽者；向上最多 8 层寻找宽度合法（`≥ 控件宽`、`≤ 控件宽 + 180` 且不超过视口 94%）、高度 40–420 px、圆角 ≥ 8 px 的外层作为卡片矩形（在 WorkBuddy 5.12.3 中是 `.cr-input-container`，936×134，圆角 24 px）。找不到时按控件矩形外扩 12 px 兜底。
-- **布局**：`position: fixed; z-index: 2147483000`；`right = 视口宽 - 卡片右缘 + 4`；`top = 卡片下沿 + 4`；若下方空间不足则夹到 `视口高 - 条高 - 6`；`max-width = 卡片宽 - 8`，必要时自动换行。
+- **布局（v1.0.3+）**：`position: fixed; z-index: 2147483000`；卡片宽度 ≥ 640px 时根节点与输入框卡片下沿同宽（`left = 卡片左缘 + 4`、`width = 卡片宽 - 8`），`display: flex; justify-content: space-between`，左组（轮次步数 · tok/s）贴卡片左缘、右组（token · 积分 · 缓存）贴卡片右缘，中间空出来给 WorkBuddy 居中的「内容由 AI 生成，请核实重要信息」（`.wb-homepage-disclaimer` 内居中 `span`，11px，实测 159px 宽）——两组与提示互不重叠（1920 宽实测：左组 636–799、提示 1020–1180、右组 1335–1564）。`top = 卡片下沿 + 4`，下方空间不足则夹到 `视口高 - 条高 - 6`。卡片宽度 < 640px 时加 `.wbsb--solo` 退回卡片右下角单行右对齐（`right = 视口宽 - 卡片右缘 + 4`、`max-width = 卡片宽 - 8`）。
+- **为什么不删官方提示 / 不挪到输入框上方**：① `.wb-homepage-disclaimer` 是 WorkBuddy 的 AI 生成内容提示，属于官方合规与信任标识，第三方工具不应隐藏；且依赖 DOM 类名隐藏会随版本失效。② 输入框上方没有预留间距——实测 `.cr-message-list` 下沿与 `.cr-input-container` 上沿同为 y=984，状态条放上方只能浮在聊天内容/滚动区上，或与顶栏控件抢位置，离输入焦点也更远。左右分组贴边既保留了官方提示，又保持底部状态栏的原生位置与对称观感。
 - **样式**：13 px、行高 18 px、数字 500 字重 `tabular-nums`；颜色取自宿主 CSS 变量：文字 `--wb-color-text-secondary`，数字 `--wb-color-text-primary`，分隔符 0.3 透明度；`working` 时状态点呼吸动画（`prefers-reduced-motion` 下关闭）。
 - **状态**：
   - `!data.ok` 或 `rounds/steps` 均为 0 → 隐藏；
@@ -135,12 +139,12 @@ Token 用量从记录中按优先级提取。**总量按 request 去重**：同�
 ## 5. 安装与持久化（setup.mjs / guard.vbs）
 
 - **复制**：`agent.mjs`、`collector.mjs`、`inject.js`、`guard.vbs`、`preview.html`、`README.md`、`setup.mjs` → `%USERPROFILE%\.workbuddy\wb-statbar\`（从安装目录运行时跳过复制）。
-- **环境变量**：`[Environment]::SetEnvironmentVariable('WORKBUDDY_REMOTE_DEBUGGING_PORT','9340','User')`；WorkBuddy 主进程读取该变量并追加 `remote-debugging-port`。会广播 `WM_SETTINGCHANGE`，但运行中的旧进程仍需重启才生效。
-- **计划任务**（主）：`WorkBuddy-StatBar`，`AtLogOn`，动作是 WorkBuddy 自带 Node 以隐藏窗口运行 `agent.mjs --daemon --port 9340 --api-port 9341 --wb-home <home>`。任务由任务计划程序托管，脱离安装脚本所在的终端/会话进程树。
+- **环境变量**：Windows 用 `[Environment]::SetEnvironmentVariable('WORKBUDDY_REMOTE_DEBUGGING_PORT','0','User')`（`0` = 每个实例随机调试端口；守护扫描回环端口并按页面 uid 匹配 profile；注意此变量改动后要重启 Windows 或注销重登，Explorer 才会把新值传给新开的 WorkBuddy；旧版固定值 9340 会影响多实例，安装器会改为 0）；macOS 仍为 `9340`（`launchctl setenv` + LaunchAgent + `~/.zprofile`）。WorkBuddy 主进程读取该变量并追加 `remote-debugging-port`，会广播 `WM_SETTINGCHANGE`，但运行中的旧进程仍需重启才生效。
+- **计划任务**（主）：`WorkBuddy-StatBar`，`AtLogOn` + 每 2 分钟重复触发（自愈：守护被 WorkBuddy 更新或误操作结束后自动拉起，已有实例时新进程探测 `/health` 后退出），动作是 WorkBuddy 自带 Node 以隐藏窗口运行 `agent.mjs --daemon --port 0 --api-port 9341 --wb-home <home>`（Windows；macOS plist 传 9340，端口由 supervisor 发现后重启 agent 带真实端口）。任务由任务计划程序托管，脱离安装脚本所在的终端/会话进程树。
 - **启动目录脚本**（冗余）：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\WorkBuddy-StatBar.vbs`，安装时写入 node 与路径绝对值的 `WshShell.Run`，纯 ASCII。
 - **启停**：安装/卸载用内置 `tasklist` 判断进程存活、`taskkill /PID <pid> /T /F` 结束旧守护（避免 `process.kill(pid, 0)` 的阻塞问题）。
-- **状态**：`--status` 输出 `installDir`、`wbHome`、`envName/envValue`、`scheduledTask`、`daemonPid/daemonAlive`、`health`。
-- **卸载**：结束守护 → 移除 pid 文件 → `Unregister-ScheduledTask` → 删除启动 VBS → 若环境变量仍为 9340 则清除；保留程序文件与日志（可手动删除）。
+- **状态**：`--status` 输出 `installDir`、`wbHome`、`envName/envValue`、`scheduledTask`、`daemonPid/daemonAlive`、`health`（含 `autoPort` 与当前发现的 `cdpPort`）。
+- **卸载**：结束守护 → 移除 pid 文件 → `Unregister-ScheduledTask` → 删除启动 VBS → 若环境变量仍为 `0`（Windows，兼容清理旧值 9340）或 `9340`（macOS）则清除；保留程序文件与日志（可手动删除）。
 
 ## 6. 安全与隐私模型
 
@@ -153,9 +157,11 @@ Token 用量从记录中按优先级提取。**总量按 request 去重**：同�
 
 - 2026-12-16，Windows 11，WorkBuddy 桌面端 5.12.3（国内版，内置 Node 22.23.4）：
   - 主进程读到环境变量后监听 `127.0.0.1:9340`；
-  - 真实页面输入框卡片 `.cr-input-container`：936×134、圆角 24 px；状态条渲染在其下沿右对齐外 4 px，13 px 可读；
+  - 真实页面输入框卡片 `.cr-input-container`：936×134、圆角 24 px；状态条渲染在其下沿外 4 px，13 px 可读；
+  - v1.0.3 布局复测（1920×1152）：卡片下沿左右分组，左组 x 636–799、官方提示 x 1020–1180、右组 x 1335–1564，间距 221px / 155px，`overlapLeft/overlapRight = false`；
   - 真机读数示例：`14 轮 · 189 步 | 94.9 tok/s | 57.8M tok | 213.59 积分 | 缓存 97.7%`。
 - Chrome 无头（`--remote-debugging-port=9342`，1280×800）加载 `preview.html`：验证 `inject.js` 渲染、深浅主题、实时模拟递增、空会话隐藏、断连隐藏，见 `assets/preview-*.png`。
+- 2026-12-17（v1.0.3），Windows 多实例：同一台机器同时运行两个 WorkBuddy（不同账号 / profile，各自独立的 `.workbuddy` 目录）时，固定端口 9340 被开机先启动的实例抢占，守护连到了另一个实例。改用 `WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 后发现 Electron 并不写 `DevToolsActivePort`，于是改为扫描回环监听端口（实测两个实例分别监听不同随机端口）+ 解析页面 URL 的 `accountSnapshot.uid` 匹配各自 profile 的 `sessions.user_id`；真机验证两个窗口同时出现状态条，各自显示自己 profile 的会话读数（互不串台）。另记录两条现场经验：① 环境变量改为 User 级后必须真正重启 Windows 或注销重登，Explorer 才会刷新环境块（仅重启 WorkBuddy 仍会继承旧值 9340）；② `setup.mjs` 修改环境变量/注册计划任务等行为会触发卡巴斯基 PDM 启发式误报（`PDM:Trojan.Win32.Generic`），需加信任/排除。
 - 2026-12-16，macOS 27.3（arm64），Node 22.23.4：四个脚本 `node --check` 通过；`node:sqlite` 可只读打开 `~/.workbuddy/workbuddy.db` 且 `sessions` / `session_usage` 字段一致；`node agent.mjs --stats` 对真实会话输出完整五项指标；无头 Chrome 159 加载 `preview.html` 后 DOM 中状态条为可见态且数值、tooltip、定位正确；`setup.mjs --status` 在 macOS 分支正常输出。
 
 ## 8. 已知取舍与后续方向
@@ -164,7 +170,7 @@ Token 用量从记录中按优先级提取。**总量按 request 去重**：同�
 - **子代理**：目前仅主会话 JSONL；若需要可增加扫描同会话子目录或独立子会话文件。
 - **结构化字段兼容**：`providerData.rawUsage` 字段名变化时可在 `extractUsage()` 增加映射；DOM 改版时调整 `findComposerRect()` 的选择器/类名候选即可。
 - **跨平台**：`inject.js` 与统计采集本身不依赖平台，已在 macOS 上用真实会话验证。`setup.mjs` 已支持 Windows（计划任务 + 启动 VBS）与 macOS（`launchctl` + 两个 LaunchAgent + `~/.zprofile`）；Linux 尚未提供安装器，但 `node agent.mjs --stats` 可直接用。
-- **环境变量冲突**：`WORKBUDDY_REMOTE_DEBUGGING_PORT` 只有单值；如果未来 WorkBuddy 支持多端口或独立开关，可去掉这个冲突。
+- **环境变量冲突**：`WORKBUDDY_REMOTE_DEBUGGING_PORT` 只有单值；如果未来 WorkBuddy 支持多端口或独立开关，可去掉这个冲突。Windows 已改用 `0`（随机端口）规避多实例互抢；与要求固定端口的工具（如 RateBar）仍互斥。
 
 ## 9. 参考
 

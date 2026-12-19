@@ -25,6 +25,7 @@ wb-statbar 只做一件事：在输入框卡片下沿贴一行字，把五项指
 - **不碰安装目录**：利用 WorkBuddy 原生支持的 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 环境变量开本机调试端口，CDP 注入渲染脚本
 - **零第三方依赖**：只有 Node.js 内置模块；守护进程 + 统计接口 + 注入脚本一共 4 个源文件
 - **原生观感**：位置与输入框圆角卡片对齐，文字用 WorkBuddy 自己的主题 CSS 变量，深浅色自动跟随
+- **不遮挡官方提示**：下沿分成左右两组贴边——左（轮次步数 · tok/s）、右（token · 积分 · 缓存），中间留给 WorkBuddy 居中的「内容由 AI 生成，请核实重要信息」；不隐藏官方标识，也不把状态条挪到输入框上方挤占聊天内容
 
 ## 效果
 
@@ -49,7 +50,7 @@ wb-statbar 只做一件事：在输入框卡片下沿贴一行字，把五项指
 细节：
 
 - 悬停状态条可看到以上各项的明细（完整 tooltip 由 `inject.js` 生成）。
-- 会话 `working` 时左侧状态点呼吸；数据超过 12 秒未更新会变淡；新会话（0 轮 0 步）或守护断连时自动隐藏。
+- 会话 `working` 时左侧状态点呼吸；数据超过 12 秒未更新会变淡；**新建任务 / 首页**（WorkBuddy 的 `main.wb-home-route`）、新会话（0 轮 0 步）或守护断连时自动隐藏，不会把上一个会话的读数带过来。
 - 不单独统计子代理独立会话日志中的 token / 步数（见[已知限制](#已知限制与风险)）。
 
 ## 安装
@@ -75,8 +76,8 @@ $node = (Get-ChildItem "$env:USERPROFILE\.workbuddy\binaries\node\versions" -Dir
 Windows 安装脚本会做四件事：
 
 1. 复制程序到 `%USERPROFILE%\.workbuddy\wb-statbar\`
-2. 写用户环境变量 `WORKBUDDY_REMOTE_DEBUGGING_PORT=9340`（WorkBuddy 主进程原生支持，据此带 `--remote-debugging-port` 启动）
-3. 注册登录计划任务 `WorkBuddy-StatBar`（任务计划程序托管守护，脱离调用方进程树）
+2. 写用户环境变量 `WORKBUDDY_REMOTE_DEBUGGING_PORT=0`（WorkBuddy 主进程原生支持，据此带 `--remote-debugging-port=0` 启动）：Chromium 会给**每个实例**随机分配一个调试端口（实测 WorkBuddy / Electron 不会写 `DevToolsActivePort` 文件）。守护扫描本机回环监听端口，读取页面 URL 中的 `accountSnapshot.uid`，与同机各 WorkBuddy profile 账本里的 `sessions.user_id` 匹配，为每个 profile 建独立实例（各自的端口、页面连接与 `collector`）——**同时开多个 WorkBuddy（不同账号 / profile）时，每个窗口都会各自挂上一条状态条，显示各自 profile 的会话数据，互不串台**
+3. 注册登录计划任务 `WorkBuddy-StatBar`（任务计划程序托管守护，脱离调用方进程树；另有每 2 分钟一次的自愈触发，守护被 WorkBuddy 更新或误操作结束后会自动拉起）
 4. 把 `WorkBuddy-StatBar.vbs` 放入 `shell:startup` 作冗余自启；两个入口同时拉起时靠 9341 健康检查 / `EADDRINUSE` 自动让位
 
 ### macOS
@@ -136,16 +137,20 @@ node setup.mjs --uninstall   # 停守护、删自启、移除环境变量（保�
 
 ## 重启后没看到？
 
-1. 状态条在**输入框卡片下沿右侧**，贴近窗口最底部，是 13px 的一行小字。截图时只截输入框很容易把它裁在外面。
+1. 状态条在**输入框卡片下沿的左右两侧**：左边是 `● N 轮 · M 步 | xx.x tok/s`，右边是 `xx.xM tok | xx.xx 积分 | 缓存 xx.x%`，中间是 WorkBuddy 官方的「内容由 AI 生成，请核实重要信息」，都是 13px 小字、贴近窗口最底部。截图只截输入框时容易把它们裁在外面。窗口很窄（输入框卡片宽度 < 640px）时会退回卡片右下角单行右对齐的旧布局。
 2. 确认 WorkBuddy 是**完全退出**（托盘退出，或任务管理器里没有 `WorkBuddy-app.exe` 进程）再启动的；只关窗口不算。
 3. `node setup.mjs --status` 看 `scheduledTask`、`health.ok`、`daemonAlive`；日志在 `%USERPROFILE%\.workbuddy\wb-statbar\logs\agent.log`，正常会看到：
 
    ```
-   调试端口 9340 已就绪，开始接管页面
-   已接管页面 WorkBuddy
+   [<profile>/.workbuddy] 发现调试端口 54321（uid=xxxxxxxx…）
+   [<profile>/.workbuddy] 已接管页面 WorkBuddy
    ```
 
-4. 若曾安装其它使用 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 的工具（例如 WorkBuddy RateBar），该变量是全局单值，需要二选一。
+   （macOS 与固定端口模式会显示 `调试端口 9340 已就绪`。）
+
+4. **同时开着多个 WorkBuddy 实例**：Windows 新版（v1.0.3 起）每个 profile 各有随机调试端口，守护按 profile 分别接管、分别采数，每个窗口都会显示各自的（日志里会看到 `profiles=2` 与 `[<profile>/.workbuddy]` 前缀）。升级后：先用新版 `setup.mjs` 把计划任务参数与旧环境变量 9340 更新为 `0`，然后**真正重启 Windows 或注销重新登录**（只重开 WorkBuddy 不够，Explorer 仍会带着旧值 `9340` 启动它们），再打开各 WorkBuddy。若还有其它位置的 profile，可用 `--extra-homes "<路径1>;<路径2>"` 或环境变量 `WB_STATBAR_EXTRA_HOMES` 追加。
+
+5. 若曾安装其它使用 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 的工具（例如 WorkBuddy RateBar），该变量是全局单值，需要二选一（RateBar 需要固定端口，本项目 Windows 用 `0`）。
 
 ## 本地预览页
 
@@ -164,7 +169,7 @@ node setup.mjs --uninstall   # 停守护、删自启、移除环境变量（保�
                                                       ▼
                                         agent.mjs（守护进程）
                                         · 127.0.0.1:9341 /health /api/stats
-                                        · 127.0.0.1:9340 CDP 注入 + 每 1.5s 推送
+                                        · 每实例随机端口（Windows：扫描回环端口 + 账号 uid 匹配 profile；macOS：supervisor 自动扫描） CDP 注入 + 每 1.5s 推送
                                                       │
                                                       ▼
 WorkBuddy 渲染进程  ◀── inject.js（fixed 定位输入框下沿、渲染状态条）
@@ -173,7 +178,7 @@ WorkBuddy 渲染进程  ◀── inject.js（fixed 定位输入框下沿、渲�
 | 文件 | 职责 |
 |---|---|
 | `collector.mjs` | 增量解析会话 JSONL；只读查询 `workbuddy.db`；计算五项指标 |
-| `agent.mjs` | 守护进程：等待 9340 调试端口、CDP 接管页面、注入与推送、本机统计接口、`--stats` / `--eval` / `--once` |
+| `agent.mjs` | 守护进程：等待/自动发现本实例调试端口、CDP 接管页面、注入与推送、本机统计接口、`--stats` / `--eval` / `--once` |
 | `inject.js` | 注入渲染进程：读事件桥拿当前会话 id、找输入框卡片、贴在卡片下沿渲染、tooltip、隐藏/变淡状态 |
 | `setup.mjs` | 安装 / 卸载 / 状态：复制、写环境变量、注册计划任务（Win）/ LaunchAgent（macOS）、启停守护 |
 | `guard.vbs` | Windows 开机自启模板（安装时写入绝对路径，纯 ASCII） |
@@ -195,11 +200,11 @@ node agent.mjs --daemon --verbose                        # 前台常驻 + 详细
 - **只读**：仅读取 `~/.workbuddy/projects/*/<sessionId>.jsonl` 与 `~/.workbuddy/workbuddy.db`（`mode=ro` / `readOnly: true`）；不写任何会话或数据库文件。
 - **不联网**：采集、守护、注入脚本均不发起外部网络请求；统计接口只监听 `127.0.0.1:9341`。
 - **会修改的东西**（全部可在 `--uninstall` 时移除）：
-  - 用户环境变量 `WORKBUDDY_REMOTE_DEBUGGING_PORT=9340`
+  - 用户环境变量 `WORKBUDDY_REMOTE_DEBUGGING_PORT`（Windows 为 `0` 随机端口；macOS 为 `9340`）
   - 计划任务 `WorkBuddy-StatBar`（`AtLogOn`，执行 WorkBuddy 自带 Node 运行 `agent.mjs --daemon`）
   - `shell:startup\WorkBuddy-StatBar.vbs`
   - `%USERPROFILE%\.workbuddy\wb-statbar\`（程序与日志）
-- **调试端口**：`--remote-debugging-port=9340` 绑定 `127.0.0.1`，但本机任意进程都能通过 CDP 连接并控制 WorkBuddy 客户端（CDP 固有属性）。介意的话不要安装或卸载后重启。
+- **调试端口**：`--remote-debugging-port` 绑定 `127.0.0.1`（Windows 每个实例随机端口，macOS 9340），但本机任意进程都能通过 CDP 连接并控制对应 WorkBuddy 客户端（CDP 固有属性）。介意的话不要安装或卸载后重启。
 
 ## 已知限制与风险
 
@@ -208,9 +213,10 @@ node agent.mjs --daemon --verbose                        # 前台常驻 + 详细
 - **`tok/s` 口径**：会话平均而非实时瞬时；只统计数据已结算的步骤；`completion_tokens` 可能包含服务端回报的隐藏思考 token，因此数值可能高于纯正文速度。
 - **子代理统计**：只解析主会话的 JSONL；如果子代理写独立会话日志，其 token 与步数不计入（积分按账本求和可能仍包含）。多 Agent 重度会话的数字会偏低。
 - **积分为流式累加**：本轮未结束时数值会持续变化，结算后才定稿。
-- **环境变量冲突**：`WORKBUDDY_REMOTE_DEBUGGING_PORT` 只有一个值；和 WorkBuddy RateBar 等使用同一变量的工具互斥，后装者覆盖前者（RateBar 默认 9339，本项目 9340）。
+- **环境变量冲突**：`WORKBUDDY_REMOTE_DEBUGGING_PORT` 只有一个值；和 WorkBuddy RateBar 等使用同一变量的工具互斥，后装者覆盖前者（RateBar 默认 9339，本项目 Windows 为 `0` 随机端口 / macOS 9340）。
 - **数据口径边界**：`rounds` 以用户消息条数计；`steps` 按步序号去重；非正常格式的 JSONL 行会被跳过，个别记录缺失时对应指标可能略低，不保证与官方账单的 token 完全一致（积分来自官方账本字段）。
 - **非官方工具**：不保证长期兼容；使用风险自负。
+- **杀软误报 / 拦截**：Windows 上 `setup.mjs` 会写用户环境变量、注册登录计划任务并结束旧进程，可能被带行为检测的安全软件误判（实测 Kaspersky Endpoint Security 弹出 `PDM:Trojan.Win32.Generic` 启发式告警，文件与任务未被清除）。请先把程序目录加入信任 / 排除项；若计划任务被拦截，守护不会自启，可改为前台运行 `node agent.mjs --daemon --port 0`。
 
 ## 设计参考与致谢
 

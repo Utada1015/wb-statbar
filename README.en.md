@@ -25,7 +25,7 @@ A real reading looks like this:
 | `207.36 积分` | **Session credits** = sum of `session_usage.credit_json` per request. Credits stream in while a turn is running; the number keeps rising until settled | `~/.workbuddy/workbuddy.db` (read-only) |
 | `缓存 97.5%` | **Prompt cache hit rate** = request-deduplicated Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`, floored to one decimal | same JSONL |
 
-Hover the bar for a detailed tooltip. While the session is `working`, the leading dot pulses. Data older than 12 s dims; empty sessions (0 rounds / 0 steps) or a disconnected daemon hide the bar.
+Hover the bar for a detailed tooltip. While the session is `working`, the leading dot pulses. Data older than 12 s dims; the new-task/home page (`.wb-home-route`), empty sessions (0 rounds / 0 steps) or a disconnected daemon hide the bar, so a fresh conversation never inherits the previous session's numbers.
 
 ## Install
 
@@ -50,8 +50,8 @@ $node = (Get-ChildItem "$env:USERPROFILE\.workbuddy\binaries\node\versions" -Dir
 The Windows installer will:
 
 1. Copy the program to `%USERPROFILE%\.workbuddy\wb-statbar\`
-2. Set the user environment variable `WORKBUDDY_REMOTE_DEBUGGING_PORT=9340`
-3. Register a logon scheduled task `WorkBuddy-StatBar` and start it immediately (detached from the caller's process tree)
+2. Set the user environment variable `WORKBUDDY_REMOTE_DEBUGGING_PORT=0` — WorkBuddy launches with `--remote-debugging-port=0`, so Chromium assigns **each instance** its own random debugging port (in practice WorkBuddy / Electron does **not** write a `DevToolsActivePort` file). The daemon scans localhost listening ports, reads `accountSnapshot.uid` from each CDP page URL and matches it against `sessions.user_id` in every discovered WorkBuddy profile's database, giving each profile its own instance (port, page connections and collector) — **multiple WorkBuddy windows (different accounts/profiles) each get a bar showing their own profile's session data**, with no cross-talk
+3. Register a logon scheduled task `WorkBuddy-StatBar` with a 2-minute repetition trigger for self-healing, and start it immediately (detached from the caller's process tree)
 4. Place `WorkBuddy-StatBar.vbs` in `shell:startup` as a redundant autostart; duplicates back off via the 9341 health check / `EADDRINUSE`
 
 ### macOS
@@ -109,10 +109,11 @@ Restart WorkBuddy once after uninstalling so the port closes.
 
 ### Not seeing it after a restart?
 
-- The bar sits **at the bottom-right under the composer card**, 13 px, close to the window's bottom edge — screenshots that only capture the input box crop it out.
+- The bar sits **under the composer card in two groups**: `N 轮 · M 步 | tok/s` on the left and `tok | credits | cache %` on the right, leaving the center to WorkBuddy's own "内容由 AI 生成，请核实重要信息" notice (13 px, close to the window's bottom edge). Screenshots that only capture the input box crop it out. On very narrow windows (composer card narrower than 640 px) it falls back to the old single-line, bottom-right layout.
 - Make sure WorkBuddy was **fully quit** (tray / no `WorkBuddy-app.exe` in Task Manager), not just its window closed.
-- Run `node setup.mjs --status` and check `scheduledTask`, `health.ok`, `daemonAlive`; log: `%USERPROFILE%\.workbuddy\wb-statbar\logs\agent.log`.
-- `WORKBUDDY_REMOTE_DEBUGGING_PORT` is a single global value; other tools using it (e.g. WorkBuddy RateBar, default 9339) conflict with this project (9340).
+- Run `node setup.mjs --status` and check `scheduledTask`, `health.ok`, `daemonAlive`; log: `%USERPROFILE%\.workbuddy\wb-statbar\logs\agent.log` (Windows logs show `[<profile>] 发现调试端口 <port>（uid=…）` / `已接管页面` once attached).
+- **Multiple WorkBuddy instances**: since v1.0.3 on Windows every profile gets its own random debugging port and the daemon attaches to each profile separately with its own collector, so all running windows show their own bar (check `node setup.mjs --status`: `health.profiles` / `health.instances`; logs show `[<profile>/.workbuddy]` prefixes). After upgrading, run the new `setup.mjs` to move the scheduled task and old env value (9340) to `0`, then **reboot Windows or sign out and back in** — reopening WorkBuddy alone is not enough because Explorer keeps the old environment value. Extra profile locations can be added via `--extra-homes "<p1>;<p2>"` or `WB_STATBAR_EXTRA_HOMES`.
+- `WORKBUDDY_REMOTE_DEBUGGING_PORT` is a single global value; other tools using it (e.g. WorkBuddy RateBar, which needs a fixed port) conflict with this project (Windows uses `0`; macOS 9340).
 
 ## Preview without installing
 
@@ -127,7 +128,7 @@ Open [`preview.html`](preview.html) in Chrome / Edge. It loads the real `inject.
                                                       ▼
                                         agent.mjs (daemon)
                                         · 127.0.0.1:9341 /health /api/stats
-                                        · 127.0.0.1:9340 CDP inject + push every 1.5s
+                                        · per-instance random port (Windows: localhost scan + account-uid profile matching; macOS: auto-discovery) CDP inject + push every 1.5s
                                                       │
                                                       ▼
 WorkBuddy renderer  ◀── inject.js (fixed bar under the composer card)
@@ -143,8 +144,8 @@ WorkBuddy renderer  ◀── inject.js (fixed bar under the composer card)
 
 - Read-only: only `~/.workbuddy/projects/*/<sessionId>.jsonl` and `~/.workbuddy/workbuddy.db` (`readOnly`). No session or database file is written.
 - No outbound network: the stats server listens on `127.0.0.1:9341` only.
-- Modifications are limited to: `WORKBUDDY_REMOTE_DEBUGGING_PORT=9340`, the autostart entry (scheduled task + startup VBS on Windows, two LaunchAgents + one `~/.zprofile` line on macOS), and `~/.workbuddy/wb-statbar/`. All removed by `--uninstall`.
-- The debugging port `9340` binds to `127.0.0.1`, but any local process can connect via CDP and control the client while it is open (inherent to CDP). Uninstall + restart if that matters to you.
+- Modifications are limited to: `WORKBUDDY_REMOTE_DEBUGGING_PORT` (`0` on Windows, `9340` on macOS), the autostart entry (scheduled task + startup VBS on Windows, two LaunchAgents + one `~/.zprofile` line on macOS), and `~/.workbuddy/wb-statbar/`. All removed by `--uninstall`.
+- The debugging port binds to `127.0.0.1` (random per instance on Windows, 9340 on macOS), but any local process can connect via CDP and control the corresponding WorkBuddy client while it is open (inherent to CDP). Uninstall + restart if that matters to you.
 
 ## Limitations
 
@@ -155,6 +156,7 @@ WorkBuddy renderer  ◀── inject.js (fixed bar under the composer card)
 - Credits are streamed; an in-flight turn keeps changing until settled.
 - JSONL lines that fail to parse are skipped; token totals may differ slightly from official billing (credits come straight from the official ledger fields).
 - Unofficial tool, no affiliation; use at your own risk.
+- **Antivirus heuristics**: on Windows, `setup.mjs` changes a user environment variable, registers a logon scheduled task and terminates an old daemon process. Behavior-based endpoint security may flag this (observed: Kaspersky Endpoint Security raised `PDM:Trojan.Win32.Generic`; files and task were left intact). Add the install/workspace folders to your AV exclusions first; if the task is blocked, run the daemon manually with `node agent.mjs --daemon --port 0`.
 
 ## Credits
 

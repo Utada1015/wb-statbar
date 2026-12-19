@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Collector, resolveWorkBuddyHome, VERSION } from './collector.mjs';
 
@@ -33,13 +34,19 @@ function arg(name, def) {
   if (i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--')) return argv[i + 1];
   return def;
 }
-const CDP_PORT = Number(arg('port', process.env.WBSB_CDP_PORT || 9340));
+const PORT_ARG = arg('port', process.env.WBSB_CDP_PORT || 9340);
+// --port 0 / auto：不写死端口。同一台机器同时开多个 WorkBuddy 实例时，固定端口会被先启动的实例
+// 抢占；把 WORKBUDDY_REMOTE_DEBUGGING_PORT 设为 0 后每个实例各拿一个随机端口，守护扫描本机回环
+// 监听端口，用页面 accountSnapshot.uid 与各 profile 账本里的 user_id 匹配，精确锁定每个实例。
+const AUTO_PORT = String(PORT_ARG).toLowerCase() === 'auto' || String(PORT_ARG) === '0';
+let CDP_PORT = AUTO_PORT ? 0 : Number(PORT_ARG);
 const API_PORT = Number(arg('api-port', process.env.WBSB_API_PORT || 9341));
 const WB_HOME = resolveWorkBuddyHome(arg('wb-home', null));
 const ONCE = argv.includes('--once');
 const STATS_ONLY = argv.includes('--stats');
 const EVAL_EXPR = arg('eval', null);
 const SESSION_ARG = arg('session', null);
+const EXTRA_HOMES = arg('extra-homes', process.env.WB_STATBAR_EXTRA_HOMES || '');
 const VERBOSE = argv.includes('--verbose') || argv.includes('-v');
 const DAEMON = argv.includes('--daemon') || (!ONCE && !EVAL_EXPR && !STATS_ONLY);
 const PID_FILE = path.join(LOG_DIR, 'agent.pid');
@@ -193,9 +200,100 @@ function isAppPage(t) {
   if (/screenshot-editor|pdfjs|markdown-shared-guest|splash\.html|update-window/.test(url)) return false;
   return /index\.html/.test(url) || /WorkBuddy/i.test(t.title || '');
 }
-async function listTargets() {
-  const list = await httpGetJson(CDP_PORT, '/json/list', 2000);
+// 从页面 target URL 的 accountSnapshot 取当前登录账号 uid（WorkBuddy 会把 URL 编码多层）
+function extractUidFromUrl(url) {
+  try {
+    let s = String(url || '');
+    for (let i = 0; i < 4 && !s.includes('"uid"'); i++) {
+      try { s = decodeURIComponent(s); } catch (e) { break; }
+    }
+    const m = s.match(/"uid"\s*:\s*"([0-9a-fA-F-]{8,})"/);
+    if (m) return m[1];
+  } catch (e) { /* ignore */ }
+  return '';
+}
+// 本机回环监听端口（Windows netstat，无需第三方工具）
+function listListeningPorts() {
+  const ports = new Set();
+  try {
+    const out = execFileSync('netstat', ['-ano', '-p', 'tcp'], { encoding: 'utf8', windowsHide: true, timeout: 4000 });
+    for (const line of String(out).split(/\r?\n/)) {
+      const m = line.match(/^\s*TCP\s+\S+:(\d+)\s+(?:0\.0\.0\.0:0|\[::\]:0|\*:\*)\s+\S+\s+\d+/);
+      if (m) ports.add(Number(m[1]));
+    }
+  } catch (e) { /* netstat 失败时返回空，下一轮再试 */ }
+  return [...ports];
+}
+// 扫描本机监听端口中带 WorkBuddy CDP 页面的端口，返回 [{ port, uid }]
+async function scanWorkBuddyPorts() {
+  const ports = listListeningPorts().filter((p) => p !== API_PORT && p !== 9341);
+  const results = await Promise.all(ports.map(async (port) => {
+    try {
+      const list = await httpGetJson(port, '/json/list', 650);
+      if (!Array.isArray(list)) return null;
+      const pages = list.filter((t) => t && t.type === 'page' && isAppPage(t));
+      const page = pages.find((t) => extractUidFromUrl(t.url)) || null;
+      if (!page) return null;
+      const uid = extractUidFromUrl(page.url);
+      return uid ? { port, uid } : null;
+    } catch (e) { return null; }
+  }));
+  return results.filter(Boolean);
+}
+// CLI 用：为“本 profile”找端口（按 profile 账本里的账号 uid 匹配）
+async function discoverPrimaryPort() {
+  const uids = new Set();
+  try { for (const u of collector.getUserIds()) uids.add(u); } catch (e) { /* ignore */ }
+  const found = await scanWorkBuddyPorts();
+  const hit = found.find((f) => uids.has(f.uid));
+  if (hit) return hit.port;
+  // 账本里尚无 uid 信息时，只在仅发现一个 WorkBuddy CDP 端口的情况下兜底采用
+  if (!uids.size && found.length === 1) return found[0].port;
+  return 0;
+}
+async function listTargetsOn(port) {
+  const list = await httpGetJson(port, '/json/list', 1600);
   return Array.isArray(list) ? list.filter(isAppPage) : [];
+}
+async function listTargets() {
+  if (!CDP_PORT) throw new Error('no cdp port');
+  return listTargetsOn(CDP_PORT);
+}
+
+function shortHome(home) {
+  const parts = String(home).split(/[\\/]/).filter(Boolean);
+  const tail = parts.slice(-2).join('/');
+  return tail.length > 28 ? '…' + tail.slice(-27) : tail;
+}
+
+// 发现同机可用的 WorkBuddy profile（每个 profile 有自己的 workbuddy.db 与 app/DevToolsActivePort）：
+//  1) 主 profile（--wb-home）
+//  2) 同机其它 profile：真实用户目录下的 .workbuddy、WorkBuddy*\*\ .workbuddy 等
+//  3) 显式扩展 --extra-homes / WB_STATBAR_EXTRA_HOMES（path.delimiter 分隔）
+function discoverProfileHomes(primary) {
+  const out = [];
+  const add = (h) => {
+    if (!h) return;
+    let r;
+    try { r = path.resolve(h); } catch (e) { return; }
+    if (!out.includes(r) && fs.existsSync(path.join(r, 'workbuddy.db'))) out.push(r);
+  };
+  add(primary);
+  const safeDirs = (dir) => {
+    try { return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); }
+    catch (e) { return []; }
+  };
+  const p = path.resolve(primary);
+  const realUserHome = path.dirname(path.dirname(p));
+  add(path.join(realUserHome, '.workbuddy'));
+  for (const d of safeDirs(realUserHome)) {
+    add(path.join(realUserHome, d, '.workbuddy'));
+    if (/^workbuddy/i.test(d)) {
+      for (const e of safeDirs(path.join(realUserHome, d))) add(path.join(realUserHome, d, e, '.workbuddy'));
+    }
+  }
+  for (const h of String(EXTRA_HOMES || '').split(path.delimiter).map((s) => s.trim()).filter(Boolean)) add(h);
+  return out;
 }
 
 async function attach(target) {
@@ -225,6 +323,7 @@ function isContextDead(err) {
 }
 
 /* ------------------------------------------------------------- 统计 HTTP */
+let daemonInstances = null;
 const apiServer = http.createServer((req, res) => {
   try {
     const u = new URL(req.url, 'http://127.0.0.1');
@@ -232,15 +331,22 @@ const apiServer = http.createServer((req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (u.pathname === '/health') {
+      const list = daemonInstances
+        ? daemonInstances.map((i) => ({ wbHome: i.home, label: i.label, cdpPort: i.port || null, pages: i.conns.size }))
+        : [];
+      const primary = daemonInstances && (daemonInstances.find((i) => i.isPrimary) || daemonInstances[0]);
       res.end(JSON.stringify({
         ok: true, name: 'wb-statbar', version: VERSION, pid: process.pid,
-        cdpPort: CDP_PORT, apiPort: API_PORT, wbHome: WB_HOME,
+        cdpPort: primary ? (primary.port || null) : (CDP_PORT || null), autoPort: AUTO_PORT,
+        apiPort: API_PORT, wbHome: WB_HOME, profiles: list.length, instances: list,
       }));
       return;
     }
     if (u.pathname === '/api/stats') {
-      const id = u.searchParams.get('id') || collector.getActiveSessionId();
-      res.end(JSON.stringify(collector.computeStats(id)));
+      const homeParam = u.searchParams.get('home');
+      const col = homeParam ? new Collector(homeParam) : collector;
+      const id = u.searchParams.get('id') || col.getActiveSessionId();
+      res.end(JSON.stringify(col.computeStats(id)));
       return;
     }
     res.statusCode = 404;
@@ -256,22 +362,59 @@ async function waitForPort(ms) {
   const t0 = Date.now();
   let warned = false;
   while (Date.now() - t0 < ms) {
-    try { await httpGetJson(CDP_PORT, '/json/version', 1200); return true; } catch (e) {
-      if (!warned && ms >= 5000) { log(`等待 WorkBuddy 调试端口 127.0.0.1:${CDP_PORT} …`); warned = true; }
-      await sleep(700);
+    if (AUTO_PORT) {
+      const p = await discoverPrimaryPort();
+      if (p) { CDP_PORT = p; return true; }
+    } else if (CDP_PORT) {
+      try { await httpGetJson(CDP_PORT, '/json/version', 1200); return true; } catch (e) { /* 还没就绪 */ }
     }
+    if (!warned && ms >= 5000) {
+      log(AUTO_PORT ? '等待 WorkBuddy 调试端口（扫描本机回环端口并匹配本 profile 账号 uid）…' : `等待 WorkBuddy 调试端口 127.0.0.1:${CDP_PORT} …`);
+      warned = true;
+    }
+    await sleep(700);
   }
   return false;
 }
 
-async function pushOnceTo(conn, cache) {
-  const sidRaw = await conn.cdp.evaluate('(window.__wbStatbar && window.__wbStatbar.getSession && window.__wbStatbar.getSession()) || ""');
-  let sid = typeof sidRaw === 'string' ? sidRaw.trim() : '';
-  if (!/^[A-Za-z0-9_-]{6,}$/.test(sid)) sid = collector.getActiveSessionId();
+async function pushOnceTo(conn, cache, col = collector) {
+  // 一次求值同时拿当前会话 id 与是否处于新建任务 / 首页
+  const probeRaw = await conn.cdp.evaluate('JSON.stringify((()=>{try{const s=window.__wbStatbar;if(!s)return {sid:"",home:false};return {sid:s.getSession?s.getSession():"",home:!!(s.isHome&&s.isHome())};}catch(e){return {sid:"",home:false};}})())');
+  let sid = '', home = false;
+  try { const o = JSON.parse(probeRaw || '{}'); sid = String(o.sid || '').trim(); home = !!o.home; } catch (e) { /* ignore */ }
+  if (!/^[A-Za-z0-9_-]{6,}$/.test(sid)) {
+    if (home) {
+      // 新建会话 / 首页：没有会话 id，不能回退到“最近活跃会话”，否则会显示上一个会话的数据
+      const stats = { ok: false, reason: 'new_conversation' };
+      await conn.cdp.evaluate('window.__wbStatbar && window.__wbStatbar.update(' + JSON.stringify(stats) + ')');
+      return stats;
+    }
+    sid = col.getActiveSessionId();
+  }
   let stats = cache.get(sid || '::none');
-  if (!stats) { stats = collector.computeStats(sid); cache.set(sid || '::none', stats); }
+  if (!stats) { stats = col.computeStats(sid); cache.set(sid || '::none', stats); }
   await conn.cdp.evaluate('window.__wbStatbar && window.__wbStatbar.update(' + JSON.stringify(stats) + ')');
   return stats;
+}
+
+// 构造守护实例列表：固定端口模式只有主 profile 一个实例；
+// 自动发现模式为每个发现的 profile 建一个实例（各自的 collector / 端口 / 页面连接）。
+function makeDaemonInstances() {
+  if (!AUTO_PORT) {
+    return [{ home: WB_HOME, label: shortHome(WB_HOME), collector, port: CDP_PORT, conns: new Map(), lostLogged: false, isPrimary: true, uids: new Set() }];
+  }
+  const homes = discoverProfileHomes(WB_HOME);
+  if (!homes.length) homes.push(WB_HOME);
+  return homes.map((home, i) => {
+    const col = i === 0 ? collector : new Collector(home);
+    let uids = [];
+    try { uids = col.getUserIds(); } catch (e) { /* ignore */ }
+    return {
+      home, label: shortHome(home), collector: col,
+      port: 0, conns: new Map(), lostLogged: false, isPrimary: i === 0,
+      uids: new Set(uids),
+    };
+  });
 }
 
 async function main() {
@@ -334,42 +477,69 @@ async function main() {
     log(`统计接口就绪 http://127.0.0.1:${API_PORT}/health`);
   });
 
-  log(`守护启动 pid=${process.pid} version=${VERSION} wbHome=${WB_HOME} 等待调试端口 ${CDP_PORT} …`);
-  await waitForPort(Infinity);
-  log(`调试端口 ${CDP_PORT} 已就绪，开始接管页面`);
+  const instances = makeDaemonInstances();
+  daemonInstances = instances;
+  const profileList = instances.map((i) => i.label).join(' | ');
+  if (AUTO_PORT) {
+    log(`守护启动 pid=${process.pid} version=${VERSION} wbHome=${WB_HOME} 自动发现各 profile 调试端口（扫描回环端口 + 页面账号 uid 匹配），profiles=${instances.length}（${profileList}）`);
+    log(`等待 profile 启动（${instances.map((i) => `${i.label} uid=${[...i.uids].map((u) => String(u).slice(0, 8)).join(',') || '?'}`).join(' ; ')}）…`);
+  } else {
+    log(`守护启动 pid=${process.pid} version=${VERSION} wbHome=${WB_HOME} 等待调试端口 ${CDP_PORT} …`);
+    await waitForPort(Infinity);
+    log(`调试端口 ${CDP_PORT} 已就绪，开始接管页面`);
+  }
 
-  const conns = new Map(); // targetId -> conn
   let stopping = false;
   const stop = () => { stopping = true; };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 
+  const closeConns = (inst) => {
+    for (const [id, c] of inst.conns) { try { c.cdp.close(); } catch (e2) { /* ignore */ } inst.conns.delete(id); }
+  };
+
   let lastPushAt = 0;
   let lastInjectRead = 0;
-  let portLostLogged = false;
+  let lastScanAt = 0;
 
   while (!stopping) {
-    let targets = null;
-    try {
-      targets = await listTargets();
-      if (portLostLogged) { log('调试端口恢复'); portLostLogged = false; }
-    } catch (e) {
-      if (conns.size) {
-        for (const [id, c] of conns) { try { c.cdp.close(); } catch (e2) { /* ignore */ } conns.delete(id); }
-        log('调试端口断开（WorkBuddy 可能已退出/重启）');
+    // 1) 自动发现模式：扫描本机 WorkBuddy CDP 端口，用页面 accountSnapshot.uid 匹配各 profile 的账号 uid
+    if (AUTO_PORT) {
+      const anyMissing = instances.some((i) => !i.port || i.conns.size === 0);
+      const interval = anyMissing ? 1800 : 5000;
+      if (Date.now() - lastScanAt >= interval) {
+        lastScanAt = Date.now();
+        let found = [];
+        try { found = await scanWorkBuddyPorts(); } catch (e) { found = []; }
+        // 还没匹配到端口的 profile：刷新一次账本里的 uid（可能在应用里刚切换过账号）
+        for (const inst of instances) {
+          if (inst.port) continue;
+          try { for (const u of inst.collector.getUserIds()) inst.uids.add(u); } catch (e) { /* ignore */ }
+        }
+        const claimed = new Set();
+        for (const inst of instances) {
+          let hit = null;
+          for (const f of found) { if (f.uid && inst.uids.has(f.uid)) { hit = f; break; } }
+          // 账本里还没有任何 uid 的 profile：仅当只剩一个未认领端口时兜底
+          if (!hit && !inst.uids.size) {
+            const rest = found.filter((f) => !claimed.has(f.port));
+            if (rest.length === 1) hit = rest[0];
+          }
+          const newPort = hit ? hit.port : 0;
+          if (hit) claimed.add(hit.port);
+          if (newPort !== inst.port) {
+            const old = inst.port;
+            if (inst.conns.size) closeConns(inst);
+            inst.port = newPort;
+            inst.lostLogged = false;
+            if (newPort) log(`[${inst.label}] 发现调试端口 ${newPort}（uid=${hit.uid.slice(0, 8)}…）${old ? `（旧 ${old}）` : ''}`);
+            else if (old) log(`[${inst.label}] WorkBuddy 调试端口消失`);
+          }
+        }
       }
-      portLostLogged = true;
-      await sleep(1200);
-      continue;
     }
 
-    // 清理已消失的 target
-    const ids = new Set(targets.map((t) => t.id));
-    for (const [id, c] of conns) {
-      if (!ids.has(id) || c.cdp.closed) { try { c.cdp.close(); } catch (e) { /* ignore */ } conns.delete(id); }
-    }
-
-    // 注入脚本热更新
+    // 2) 注入脚本热更新（全局一次）
     if (Date.now() - lastInjectRead > 4000) {
       lastInjectRead = Date.now();
       try {
@@ -377,41 +547,64 @@ async function main() {
         readInject();
         if (before && before !== INJECT_HASH) {
           log('inject.js 已更新，重建页面连接');
-          for (const [id, c] of conns) { try { c.cdp.close(); } catch (e) { /* ignore */ } conns.delete(id); }
+          for (const inst of instances) closeConns(inst);
         }
       } catch (e) { log('读取 inject.js 失败: ' + e.message); }
     }
 
-    // 接管新页面
-    for (const t of targets) {
-      const e = conns.get(t.id);
-      if (e && !e.cdp.closed && e.hash === INJECT_HASH) continue;
-      if (e) { try { e.cdp.close(); } catch (e2) { /* ignore */ } conns.delete(t.id); }
+    // 3) 每个实例：列 target、清理失效连接、接管新页面
+    for (const inst of instances) {
+      if (!inst.port) continue;
+      let targets;
       try {
-        const conn = await attach(t);
-        conns.set(t.id, conn);
-        log(`已接管页面 ${(t.title || '').slice(0, 24)}`);
-      } catch (err) {
-        log('接管失败:', err.message);
+        targets = await listTargetsOn(inst.port);
+      } catch (e) {
+        if (inst.conns.size) {
+          closeConns(inst);
+          log(`[${inst.label}] 调试端口断开（WorkBuddy 可能已退出/重启）`);
+        }
+        inst.lostLogged = true;
+        continue;
       }
-    }
-
-    // 周期推送
-    if (Date.now() - lastPushAt >= PUSH_INTERVAL) {
-      lastPushAt = Date.now();
-      const cache = new Map();
-      for (const [id, conn] of conns) {
+      if (inst.lostLogged) { log(`[${inst.label}] 调试端口恢复`); inst.lostLogged = false; }
+      const ids = new Set(targets.map((t) => t.id));
+      for (const [id, c] of inst.conns) {
+        if (!ids.has(id) || c.cdp.closed) { try { c.cdp.close(); } catch (e) { /* ignore */ } inst.conns.delete(id); }
+      }
+      for (const t of targets) {
+        const e = inst.conns.get(t.id);
+        if (e && !e.cdp.closed && e.hash === INJECT_HASH) continue;
+        if (e) { try { e.cdp.close(); } catch (e2) { /* ignore */ } inst.conns.delete(t.id); }
         try {
-          const stats = await pushOnceTo(conn, cache);
-          if (VERBOSE) log(`推送 ${stats.sessionId ? stats.sessionId.slice(0, 8) : '-'} rounds=${stats.rounds} steps=${stats.steps} tps=${stats.tps} credits=${stats.credits}`);
+          const conn = await attach(t);
+          inst.conns.set(t.id, conn);
+          log(`[${inst.label}] 已接管页面 ${(t.title || '').slice(0, 24)}`);
         } catch (err) {
-          log('推送失败:', err.message);
-          if (isContextDead(err)) { try { conn.cdp.close(); } catch (e2) { /* ignore */ } conns.delete(id); }
+          log(`[${inst.label}] 接管失败:`, err.message);
         }
       }
     }
-    await sleep(500);
+
+    // 4) 周期推送（每个实例用各自 profile 的 collector 计算）
+    if (Date.now() - lastPushAt >= PUSH_INTERVAL) {
+      lastPushAt = Date.now();
+      for (const inst of instances) {
+        if (!inst.conns.size) continue;
+        const cache = new Map();
+        for (const [id, conn] of inst.conns) {
+          try {
+            const stats = await pushOnceTo(conn, cache, inst.collector);
+            if (VERBOSE) log(`[${inst.label}] 推送 ${stats.sessionId ? stats.sessionId.slice(0, 8) : '-'} rounds=${stats.rounds} steps=${stats.steps} tps=${stats.tps} credits=${stats.credits}`);
+          } catch (err) {
+            log(`[${inst.label}] 推送失败:`, err.message);
+            if (isContextDead(err)) { try { conn.cdp.close(); } catch (e2) { /* ignore */ } inst.conns.delete(id); }
+          }
+        }
+      }
+    }
+    await sleep(AUTO_PORT ? 700 : 500);
   }
+
   try { apiServer.close(); } catch (e) { /* ignore */ }
 }
 

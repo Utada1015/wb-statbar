@@ -202,6 +202,12 @@ export class Collector {
     return r && r.id ? String(r.id) : '';
   }
 
+  /** 本 profile 账本里出现过的账号 uid（用于把 CDP 端口对应的页面认到正确 profile） */
+  getUserIds() {
+    const rows = this._query("SELECT user_id, COUNT(*) AS c FROM sessions WHERE user_id IS NOT NULL AND user_id <> '' GROUP BY user_id ORDER BY c DESC");
+    return rows ? rows.map((r) => String(r.user_id)) : [];
+  }
+
   _sessionMeta(sessionId) {
     return this._queryOne('SELECT id, title, custom_title, status, model, updated_at, last_activity_at FROM sessions WHERE id = ?', [sessionId]);
   }

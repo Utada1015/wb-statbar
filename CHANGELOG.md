@@ -2,6 +2,29 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.0.3] - 2026-12-19
+
+三个改动合并发布：多 WorkBuddy 实例各自显示、状态条避让官方提示、新建会话不串旧数据。
+
+### 新增
+
+- **多实例 / 多 profile（Windows）**：环境变量 `WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 让每个 WorkBuddy 实例各拿一个随机调试端口；守护扫描本机回环监听端口，读取 CDP 页面 URL 的 `accountSnapshot.uid`，与各 profile 账本 `sessions.user_id` 匹配，为每个 profile 建立独立实例（各自的 `collector`、端口、页面连接、推送），互不串台。`/health` 新增 `profiles` 与 `instances[]`；可用 `--extra-homes` / `WB_STATBAR_EXTRA_HOMES` 追加 profile。固定端口模式（macOS / 旧参数）行为不变。
+
+### 变更
+
+- **下沿左右分组布局**：卡片宽度 ≥ 640px 时状态条与输入框卡片下沿同宽，左组（轮次步数 · tok/s）贴左缘、右组（token · 积分 · 缓存）贴右缘，中间留给官方居中的「内容由 AI 生成，请核实重要信息」，互不遮挡；不隐藏官方提示、不挪到输入框上方。窄卡片 < 640px 退回右下角单行（`.wbsb--solo`）。预览页与三张截图更新。
+
+### 修复
+
+- **新建会话串旧数据**：新建任务 / 首页（`main.wb-home-route`）不再沿用上一个会话的 id、也不回退到「最近活跃会话」；状态条自动隐藏，进入具体会话后才显示。`inject.js` 新增 `isHome()`，`agent.mjs` 在 home 且无会话 id 时推送 `{ ok:false, reason:'new_conversation' }`。
+- **守护自愈**：Windows 计划任务 `WorkBuddy-StatBar` 增加每 2 分钟重复触发器，守护被 WorkBuddy 更新或误操作结束后自动拉起；已有实例时新进程探测 `/health` 后自行退出。
+- 已适配 WorkBuddy 桌面端 5.13.2。
+
+### 验证
+
+- Windows 真机双实例（两个账号 / profile）：两窗口各自显示自己 profile 的读数，`/health` 返回 `profiles: 2`；1920×1152 布局实测左右组与官方提示间距 221px / 155px 无重叠；新建任务页状态条隐藏、返回会话后恢复。
+- macOS：语法全检、真实会话采集口径（沿用 v1.0.2 的按请求去重）、预览页渲染、home 检测判定均通过。
+
 ## [1.0.2] - 2026-12-16
 
 修复会话总 token 与缓存命中率的统计口径（此前虚高约一个数量级）。

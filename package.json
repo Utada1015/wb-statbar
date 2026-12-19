@@ -1,6 +1,6 @@
 {
   "name": "wb-statbar",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "A lightweight input-dock status bar for the WorkBuddy desktop app: rounds/steps, session tok/s, total tokens, credits and prompt cache hit rate — read-only from local files.",
   "type": "module",

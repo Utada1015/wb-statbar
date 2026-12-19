@@ -32,6 +32,11 @@ const WB_HOME = path.join(HOME, '.workbuddy');
 const INSTALL_DIR = path.join(WB_HOME, 'wb-statbar');
 const ENV_NAME = 'WORKBUDDY_REMOTE_DEBUGGING_PORT';
 const CDP_PORT = 9340;
+// Windows：环境变量写 0 → 每个 WorkBuddy 实例各拿一个随机调试端口（Chromium 写入 profile 的
+// DevToolsActivePort）；守护用 --port 0 从本 profile 的 user-data-dir 精确发现端口，避免多开时
+// 固定端口被先启动的另一个实例抢占。macOS 保持 9340（由 supervisor.mjs 自动发现端口）。
+const ENV_PORT_VALUE = IS_WIN ? '0' : String(CDP_PORT);
+const PORT_ARG = IS_WIN ? '0' : String(CDP_PORT);
 const API_PORT = 9341;
 const TASK_NAME = 'WorkBuddy-StatBar';
 const PID_FILE = path.join(INSTALL_DIR, 'logs', 'agent.pid');
@@ -103,7 +108,8 @@ function isAlive(pid) {
 }
 function killPid(pid) {
   if (!pid) return false;
-  if (IS_WIN) return run('taskkill', ['/PID', String(pid), '/T', '/F'], 8000).ok;
+  // 本环境里 taskkill 子进程偶尔会卡住，改用 PowerShell Stop-Process
+  if (IS_WIN) return ps(`Stop-Process -Id ${Number(pid)} -Force -ErrorAction SilentlyContinue; 'OK'`).includes('OK');
   try { process.kill(Number(pid), 'SIGTERM'); return true; } catch (e) { return false; }
 }
 function copyFiles() {
@@ -131,7 +137,7 @@ async function launchDaemon() {
     const child = spawn(process.execPath, [
       '--disable-warning=ExperimentalWarning',
       path.join(INSTALL_DIR, 'agent.mjs'),
-      '--daemon', '--port', String(CDP_PORT), '--api-port', String(API_PORT), '--wb-home', WB_HOME,
+      '--daemon', '--port', PORT_ARG, '--api-port', String(API_PORT), '--wb-home', WB_HOME,
     ], { detached: true, stdio: 'ignore', windowsHide: true, env: cleanEnv() });
     child.unref();
   } catch (e) { /* health 兜底判断 */ }
@@ -152,20 +158,22 @@ function writeGuard() {
     .replaceAll('__NODE__', process.execPath)
     .replaceAll('__APP__', path.join(INSTALL_DIR, 'agent.mjs'))
     .replaceAll('__WB_HOME__', WB_HOME)
-    .replaceAll('__CDP_PORT__', String(CDP_PORT))
+    .replaceAll('__CDP_PORT__', PORT_ARG)
     .replaceAll('__API_PORT__', String(API_PORT));
   fs.mkdirSync(STARTUP_DIR, { recursive: true });
   fs.writeFileSync(GUARD_FILE, content, 'utf8');
 }
 function registerTask() {
   const q = (s) => `'${String(s).replaceAll("'", "''")}'`;
-  const argStr = `--disable-warning=ExperimentalWarning "${path.join(INSTALL_DIR, 'agent.mjs')}" --daemon --port ${CDP_PORT} --api-port ${API_PORT} --wb-home "${WB_HOME}"`;
+  const argStr = `--disable-warning=ExperimentalWarning "${path.join(INSTALL_DIR, 'agent.mjs')}" --daemon --port ${PORT_ARG} --api-port ${API_PORT} --wb-home "${WB_HOME}"`;
   const cmd = [
     "$ErrorActionPreference='Stop'",
     `$a=New-ScheduledTaskAction -Execute ${q(process.execPath)} -Argument ${q(argStr)} -WorkingDirectory ${q(INSTALL_DIR)}`,
     '$t=New-ScheduledTaskTrigger -AtLogOn',
+    // 每 2 分钟一次的自愈触发：守护被 WorkBuddy 更新/误操作结束后自动拉起；已有实例时新进程会探测 9341 健康后自行退出
+    '$r=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Days 3650)',
     '$s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Hidden',
-    `Register-ScheduledTask -TaskName '${TASK_NAME}' -Action $a -Trigger $t -Settings $s -Description 'wb-statbar daemon (WorkBuddy input status bar)' -Force | Out-Null`,
+    `Register-ScheduledTask -TaskName '${TASK_NAME}' -Action $a -Trigger $t,$r -Settings $s -Description 'wb-statbar daemon (WorkBuddy input status bar)' -Force | Out-Null`,
     `Start-ScheduledTask -TaskName '${TASK_NAME}'`,
     "'OK'",
   ].join('; ');
@@ -316,8 +324,8 @@ async function main() {
 
   if (UNINSTALL) {
     console.log('== 卸载 wb-statbar ==');
-    const pid = readPid();
     const health = await getHealth();
+    const pid = readPid() || (health && health.pid) || 0;
     if (pid && (isAlive(pid) || health)) {
       console.log(killPid(pid) ? `已停止守护进程 (pid ${pid})` : `停止守护进程失败 (pid ${pid}，可手动结束)`);
       await sleep(400);
@@ -341,7 +349,7 @@ async function main() {
     }
 
     const cur = getEnvPort();
-    if (cur === String(CDP_PORT)) {
+    if (cur === ENV_PORT_VALUE || (IS_WIN && cur === String(CDP_PORT))) {
       const ok = setEnvPort(null);
       console.log(ok ? `已移除环境变量 ${ENV_NAME}` : `移除环境变量失败，请手动删除 ${ENV_NAME}`);
     } else if (cur) {
@@ -359,11 +367,11 @@ async function main() {
   console.log(copied ? `已复制程序到 ${INSTALL_DIR}` : `就地安装（${INSTALL_DIR}）`);
 
   const prevPort = getEnvPort();
-  if (prevPort && prevPort !== String(CDP_PORT)) {
-    console.log(`注意：环境变量 ${ENV_NAME} 原值为 ${prevPort}（可能属于其它注入工具），将改为 ${CDP_PORT}`);
+  if (prevPort && prevPort !== ENV_PORT_VALUE) {
+    console.log(`注意：环境变量 ${ENV_NAME} 原值为 ${prevPort}（可能属于其它注入工具或旧版本），将改为 ${ENV_PORT_VALUE}`);
   }
-  const envOk = setEnvPort(String(CDP_PORT));
-  console.log(envOk ? `已设置 ${ENV_NAME}=${CDP_PORT}` : `设置环境变量失败（macOS 请确认 launchctl 可用）`);
+  const envOk = setEnvPort(ENV_PORT_VALUE);
+  console.log(envOk ? `已设置 ${ENV_NAME}=${ENV_PORT_VALUE}${IS_WIN ? '（随机端口 + 按 profile 自动发现，多实例不再抢端口）' : ''}` : '设置环境变量失败（macOS 请确认 launchctl 可用）');
 
   let autoStartOk = false;
   if (IS_WIN) {
@@ -371,8 +379,11 @@ async function main() {
       writeGuard();
       console.log('已写入开机自启:', GUARD_FILE);
     } catch (e) { console.log('写入开机自启失败:', e.message); }
-    const oldPid = readPid();
-    if (oldPid && isAlive(oldPid) && oldPid !== process.pid) { killPid(oldPid); await sleep(500); }
+    const preHealth = await getHealth();
+    const oldPid = readPid() || (preHealth && preHealth.pid) || 0;
+    if (oldPid && oldPid !== process.pid) {
+      if (isAlive(oldPid) || preHealth) { killPid(oldPid); await sleep(500); }
+    }
     autoStartOk = registerTask();
     console.log(autoStartOk ? `已注册计划任务 ${TASK_NAME}（登录自启）并启动` : `注册计划任务失败，改用直接派生守护`);
   } else {
