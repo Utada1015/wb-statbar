@@ -5,6 +5,8 @@
 
 ![Live on WorkBuddy](assets/live-workbuddy-bar.png)
 
+> The screenshot shows the single-line clean variant with the official notice hidden locally. The default renders two groups under the composer with the notice in the middle (see "Effect" / "Not seeing it?" below). Both are supported.
+
 [中文](README.md) | **English** · [MIT](LICENSE) · Verified on WorkBuddy Desktop 5.12.3 (Windows + macOS)
 
 A real reading looks like this:

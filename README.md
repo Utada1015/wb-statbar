@@ -5,6 +5,8 @@
 
 ![WorkBuddy 真机效果](assets/live-workbuddy-bar.png)
 
+> 效果图为本机隐藏官方提示后的单行清爽版；代码默认行为是下沿左右分组、中间留给官方提示（见下方「效果」与「重启后没看到？」）。两种观感都支持。
+
 **中文** | [English](README.en.md) · [MIT](LICENSE) · 已验证 WorkBuddy 桌面端 5.12.3（Windows + macOS）
 
 一行真实读数长这样：
