@@ -383,13 +383,12 @@ async function pushOnceTo(conn, cache, col = collector) {
   let sid = '', home = false;
   try { const o = JSON.parse(probeRaw || '{}'); sid = String(o.sid || '').trim(); home = !!o.home; } catch (e) { /* ignore */ }
   if (!/^[A-Za-z0-9_-]{6,}$/.test(sid)) {
-    if (home) {
-      // 新建会话 / 首页：没有会话 id，不能回退到“最近活跃会话”，否则会显示上一个会话的数据
-      const stats = { ok: false, reason: 'new_conversation' };
-      await conn.cdp.evaluate('window.__wbStatbar && window.__wbStatbar.update(' + JSON.stringify(stats) + ')');
-      return stats;
-    }
-    sid = col.getActiveSessionId();
+    // 没有确定的当前会话（首页 / 新建任务 / 页面尚未渲染出会话）：
+    // 不能回退到“最近活跃会话”，否则会把另一个会话或后台会话的数据显示在当前界面上。
+    // 推空状态让状态条保持隐藏，等页面给出当前会话 id 后下一轮推送自然恢复。
+    const stats = { ok: false, reason: home ? 'new_conversation' : 'session_unknown' };
+    await conn.cdp.evaluate('window.__wbStatbar && window.__wbStatbar.update(' + JSON.stringify(stats) + ')');
+    return stats;
   }
   let stats = cache.get(sid || '::none');
   if (!stats) { stats = col.computeStats(sid); cache.set(sid || '::none', stats); }

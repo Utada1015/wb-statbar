@@ -7,8 +7,10 @@
  *      - 步数：(providerData.conversationRequestId, providerData.stepSeq) 去重
  *      - Token：各步 providerData.rawUsage（prompt / completion / cache hit）
  *      - tok/s：Σ 输出 token ÷ Σ 单步生成耗时（上一条工具结果/用户消息 → 本步最后一条记录）
- *   2) <workbuddy-home>/workbuddy.db  sessions + session_usage
- *      - 积分：session_usage.credit_json 各请求之和
+ *   2) <workbuddy-home>/projects/<cwd>/<sessionId>/subagents/agent-*.jsonl   子代理 / 团队成员会话日志
+ *      - Token 与积分（rawUsage.credit）：增量读取并并入会话合计（轮次/步数/tok/s 仍只算主会话）
+ *   3) <workbuddy-home>/workbuddy.db  sessions + session_usage
+ *      - 积分：主会话取 session_usage.credit_json 各请求之和，再加子代理 JSONL 的 rawUsage.credit 合计
  *      - 状态：sessions.status（working 时状态点为呼吸态）
  *
  * 全部只读：数据库用 readOnly 打开，日志只读追加；不联网、不写入任何会话文件。
@@ -56,7 +58,7 @@ function extractUsage(d, pd) {
     if (cached == null) cached = raw.cache_read_input_tokens;
     if (cached == null && raw.prompt_tokens_details) cached = raw.prompt_tokens_details.cached_tokens;
     if (input + output + num(cached) <= 0) return null;
-    return { input, output, cached: Math.min(num(cached), input) };
+    return { input, output, cached: Math.min(num(cached), input), credit: raw.credit != null ? num(raw.credit) : null };
   }
   // 2) 规范化 usage（部分记录只带这一份）
   const u = pd.usage;
@@ -69,7 +71,7 @@ function extractUsage(d, pd) {
     }
     if (!cached && u.cachedReadTokens != null) cached = num(u.cachedReadTokens);
     if (input + output + cached <= 0) return null;
-    return { input, output, cached: Math.min(cached, input) };
+    return { input, output, cached: Math.min(cached, input), credit: null };
   }
   // 3) 消息级 usage（message.usage）
   if (d.type === 'message' && d.message && d.message.usage) {
@@ -81,7 +83,7 @@ function extractUsage(d, pd) {
       for (const x of m.input_tokens_details) cached += num(x && x.cached_tokens);
     }
     if (input + output + num(cached) <= 0) return null;
-    return { input, output, cached: Math.min(num(cached), input) };
+    return { input, output, cached: Math.min(num(cached), input), credit: null };
   }
   return null;
 }
@@ -92,8 +94,9 @@ function newState(file) {
     offset: 0,
     remainder: Buffer.alloc(0),
     rounds: 0,
-    steps: new Map(),      // key=`${req}::${seq}` -> { start, end, usage }，用于步数与 tok/s
+    steps: new Map(),      // key=`${req}::${seq}` -> { start, end, usage, hasCredit }，用于步数与 tok/s
     reqs: new Map(),       // key=conversationRequestId -> { input, cached, output }，用于 token 总量/缓存率
+    credits: 0,            // Σ providerData.rawUsage.credit（按 step 去重；主会话以 DB 账本为准，子代理用它求和）
     boundary: null,
   };
 }
@@ -104,6 +107,7 @@ function resetState(st) {
   st.rounds = 0;
   st.steps = new Map();
   st.reqs = new Map();
+  st.credits = 0;
   st.boundary = null;
 }
 
@@ -140,6 +144,10 @@ function consumeRecord(st, d) {
   const usage = extractUsage(d, pd);
   if (usage) {
     step.usage = usage;
+    if (usage.credit != null && !step.hasCredit) {
+      step.hasCredit = true;
+      st.credits += usage.credit;
+    }
     // 按请求聚合 token：同一个 request 内每个 step 的 prompt 都是同一份上下文快照
     // （随工具调用逐步增长），逐 step 累加会重复计数约一个数量级。
     // input/cached 取该 request 内的最大值（最终上下文快照），output 累加所有 step。
@@ -157,6 +165,7 @@ export class Collector {
     this.projectsDir = path.join(this.home, 'projects');
     this.dbPath = path.join(this.home, 'workbuddy.db');
     this.cache = new Map();     // sessionId -> { file, state, checkedAt }
+    this.subCache = new Map();  // sessionId -> { dir, dirExists, checkedAt, agents: Map<file, { file, state }> }
     this.db = null;
     this.dbError = null;
   }
@@ -305,22 +314,89 @@ export class Collector {
     return entry.state;
   }
 
+  /* ------------------------------------------------------- 子代理（subagents） */
+  // WorkBuddy 把子代理 / 团队成员会话写在 <projects>/<cwd>/<sessionId>/subagents/agent-*.jsonl，
+  // 与主会话分开存放：主会话 JSONL 和 session_usage.credit_json 都不包含它们的消耗。
+  // 这里增量读取全部子代理文件，把 token 与积分（rawUsage.credit 求和）并入会话合计。
+  _subEntry(sessionId, mainFile) {
+    let entry = this.subCache.get(sessionId);
+    const dir = mainFile ? path.join(path.dirname(mainFile), sessionId, 'subagents') : '';
+    if (!entry || entry.dir !== dir) {
+      entry = { dir, exists: null, checkedAt: 0, agents: new Map() };
+      this.subCache.set(sessionId, entry);
+      if (this.subCache.size > 24) {
+        const first = this.subCache.keys().next().value;
+        if (first !== sessionId) this.subCache.delete(first);
+      }
+    }
+    return entry;
+  }
+
+  _refreshSubagents(sessionId, mainFile) {
+    const entry = this._subEntry(sessionId, mainFile);
+    if (!entry.dir) return entry;
+    const now = Date.now();
+    // 有子代理目录时 1 秒扫一次；没有时 5 秒扫一次，避免无子代理的会话频繁 stat
+    const ttl = entry.exists === true ? 1000 : 5000;
+    if (now - entry.checkedAt >= ttl) {
+      entry.checkedAt = now;
+      let files = [];
+      try {
+        entry.exists = fs.existsSync(entry.dir);
+        if (entry.exists) {
+          files = fs.readdirSync(entry.dir).filter((n) => n.endsWith('.jsonl')).map((n) => path.join(entry.dir, n));
+        }
+      } catch (e) { entry.exists = false; files = []; }
+      const keep = new Set(files);
+      for (const f of [...entry.agents.keys()]) if (!keep.has(f)) entry.agents.delete(f);
+      for (const f of files) if (!entry.agents.has(f)) entry.agents.set(f, { file: f, state: newState(f) });
+    }
+    for (const a of entry.agents.values()) this._refresh(a);
+    return entry;
+  }
+
+  _subStats(sessionId, mainFile) {
+    const entry = this._refreshSubagents(sessionId, mainFile);
+    const out = { count: 0, steps: 0, input: 0, output: 0, cached: 0, credits: 0 };
+    for (const a of entry.agents.values()) {
+      const st = a.state;
+      let has = false;
+      for (const agg of st.reqs.values()) {
+        has = true;
+        out.input += agg.input;
+        out.output += agg.output;
+        out.cached += agg.cached;
+      }
+      if (has || st.steps.size) { out.count += 1; out.steps += st.steps.size; }
+      out.credits += st.credits;
+    }
+    out.credits = round(out.credits, 2) || 0;
+    return out;
+  }
+
   /* -------------------------------------------------------------- 指标 */
   computeStats(sessionId) {
     const sid = String(sessionId || '').trim();
     const generatedAt = Date.now();
     if (!sid) return { ok: false, reason: 'no_session', generatedAt };
+    const entry = this._stateFor(sid);
     const state = this.refreshNow(sid);
     if (!state) {
       return { ok: false, reason: 'session_file_not_found', sessionId: sid, generatedAt };
     }
-    // token 总量 / 缓存率：按请求聚合（每个 request 只算一份上下文快照）
-    let input = 0, output = 0, cached = 0;
+    // 主会话 token / 缓存率：按请求聚合（每个 request 只算一份上下文快照）
+    let mainInput = 0, mainOutput = 0, mainCached = 0;
     for (const agg of state.reqs.values()) {
-      input += agg.input;
-      output += agg.output;
-      cached += agg.cached;
+      mainInput += agg.input;
+      mainOutput += agg.output;
+      mainCached += agg.cached;
     }
+    // 子代理（Task / 团队成员）独立 JSONL：token 与积分并入会话合计；
+    // 轮次 / 步数 / tok/s 仍只算主会话（与客户端左下角 39 轮 · 211 步 · 68.8 tok/s 保持一致）。
+    const sub = this._subStats(sid, entry ? entry.file : null);
+    const input = mainInput + sub.input;
+    const output = mainOutput + sub.output;
+    const cached = mainCached + sub.cached;
     // tok/s：仍按模型步计算（速度本就是逐步口径，与 token 总量口径无关）
     let speedOut = 0, speedDur = 0;
     let usageSteps = 0;
@@ -336,6 +412,10 @@ export class Collector {
     }
     const meta = this._sessionMeta(sid) || {};
     const cred = this._credits(sid);
+    // 主会话积分以 DB 账本为准（无记录时退回主 JSONL 的 rawUsage.credit 合计）；再加子代理积分
+    const mainCredits = cred.credits != null ? cred.credits : (state.credits > 0 ? round(state.credits, 2) : null);
+    const subCredits = sub.credits > 0 ? sub.credits : 0;
+    const credits = mainCredits != null ? round(mainCredits + subCredits, 2) : (subCredits > 0 ? subCredits : null);
     const totalTokens = input + output;
     const working = meta.status === 'working' || meta.status === 'running';
     return {
@@ -353,7 +433,18 @@ export class Collector {
       outputTokens: output,
       cachedTokens: cached,
       cacheHitRate: input > 0 ? round((cached / input) * 100, 2) : null,
-      credits: cred.credits,
+      credits,
+      mainTokens: mainInput + mainOutput,
+      mainInputTokens: mainInput,
+      mainOutputTokens: mainOutput,
+      mainCredits,
+      subagentCount: sub.count,
+      subagentSteps: sub.steps,
+      subagentTokens: sub.input + sub.output,
+      subagentInputTokens: sub.input,
+      subagentOutputTokens: sub.output,
+      subagentCachedTokens: sub.cached,
+      subagentCredits: subCredits,
       contextUsed: cred.contextUsed,
       contextSize: cred.contextSize,
       genSeconds: round(speedDur, 1),

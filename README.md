@@ -45,15 +45,15 @@ wb-statbar 只做一件事：在输入框卡片下沿贴一行字，把五项指
 |---|---|---|
 | `N 轮 · M 步` | **轮次** = 会话里用户消息条数（含进行中的这一轮）；**步数** = 模型调用步数，按 `(conversationRequestId, stepSeq)` 去重（含进行中步骤） | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
 | `xx.x tok/s` | **会话平均输出速度** = 已结算步骤的输出 token 总数 ÷ 这些步骤的生成耗时之和。单步耗时 = 上一条工具结果 / 用户消息结束 → 本步最后一条记录；已剔除工具执行与等待。不是瞬时滑窗速度 | 同上，`rawUsage.completion_tokens` 与记录时间戳 |
-| `53.2M tok` | **会话总 token** = 按请求去重的输入快照 + Σ 输出。同一请求内多个模型步共享一份逐步增长的上下文快照，只取最终快照一次（输入含缓存命中部分）；不再逐步累加，避免约一个数量级的虚高 | 同上，`providerData.rawUsage` |
-| `207.36 积分` | **会话总积分** = `session_usage.credit_json` 各请求求和。积分流式累加，本轮未结算时数字会继续上涨，结算后才定稿 | `~/.workbuddy/workbuddy.db`（只读打开） |
-| `缓存 97.5%` | **prompt 缓存命中率** = 按请求去重的 Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`；向下取整到 1 位小数（99.96% 显示 99.9%，不四舍五入成 100%） | 同会话 JSONL |
+| `53.2M tok` | **会话总 token** = 按请求去重的输入快照 + Σ 输出，**含子代理**。同一请求内多个模型步共享一份逐步增长的上下文快照，只取最终快照一次（输入含缓存命中部分）；不再逐步累加，避免约一个数量级的虚高 | 主会话 JSONL + `<sessionId>/subagents/agent-*.jsonl` |
+| `207.36 积分` | **会话总积分** = `session_usage.credit_json` 各请求求和 + 同会话子代理 JSONL 的 `rawUsage.credit` 合计。积分流式累加，本轮未结算时数字会继续上涨，结算后才定稿 | `~/.workbuddy/workbuddy.db`（只读打开）+ 子代理 JSONL |
+| `缓存 97.5%` | **prompt 缓存命中率** = 按请求去重的 Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`（主会话 + 子代理合并）；向下取整到 1 位小数（99.96% 显示 99.9%，不四舍五入成 100%） | 主会话 + 子代理 JSONL |
 
 细节：
 
-- 悬停状态条可看到以上各项的明细（完整 tooltip 由 `inject.js` 生成）。
+- 悬停状态条弹出详情卡片：每行带彩色标签（`轮次 / 速度 / Token / 积分 / 缓存`，含子代理时还有 `子代理 / 主会话`）、数值与口径说明分两层、行间留白与分隔线，跟随鼠标定位并自动适配深浅主题。
 - 会话 `working` 时左侧状态点呼吸；数据超过 12 秒未更新会变淡；**新建任务 / 首页**（WorkBuddy 的 `main.wb-home-route`）、新会话（0 轮 0 步）或守护断连时自动隐藏，不会把上一个会话的读数带过来。
-- 不单独统计子代理独立会话日志中的 token / 步数（见[已知限制](#已知限制与风险)）。
+- 轮次 / 步数 / tok/s 只统计主会话（与客户端左下角显示一致）；**Token / 积分 / 缓存命中率含同会话子代理**（`<projects>/<cwd>/<sessionId>/subagents/agent-*.jsonl`，即 Task 子代理与团队成员会话），悬停 tooltip 可看主会话与子代理拆分。
 
 ## 安装
 
@@ -181,7 +181,7 @@ WorkBuddy 渲染进程  ◀── inject.js（fixed 定位输入框下沿、渲�
 |---|---|
 | `collector.mjs` | 增量解析会话 JSONL；只读查询 `workbuddy.db`；计算五项指标 |
 | `agent.mjs` | 守护进程：等待/自动发现本实例调试端口、CDP 接管页面、注入与推送、本机统计接口、`--stats` / `--eval` / `--once` |
-| `inject.js` | 注入渲染进程：读事件桥拿当前会话 id、找输入框卡片、贴在卡片下沿渲染、tooltip、隐藏/变淡状态 |
+| `inject.js` | 注入渲染进程：以当前视图 DOM 确定会话 id（事件桥仅作兜底，过滤其他会话的广播）、找输入框卡片、贴在卡片下沿渲染、详情浮层、隐藏/变淡状态 |
 | `setup.mjs` | 安装 / 卸载 / 状态：复制、写环境变量、注册计划任务（Win）/ LaunchAgent（macOS）、启停守护 |
 | `guard.vbs` | Windows 开机自启模板（安装时写入绝对路径，纯 ASCII） |
 | `preview.html` | 高保真演示页（真实 `inject.js` + 虚构数据） |
@@ -210,10 +210,10 @@ node agent.mjs --daemon --verbose                        # 前台常驻 + 详细
 
 ## 已知限制与风险
 
-- **Windows + macOS 验证**（WorkBuddy 桌面端 5.12.3）；Linux 未测试。
-- **依赖内部数据格式**：会话 JSONL 的 `providerData.rawUsage / stepSeq / conversationRequestId`、`workbuddy.db` 的 `session_usage.credit_json`、注入依赖的 `__wbEventBridge`、DOM 类名 `.cr-input-container` 都是客户端内部实现，不是公开 API。客户端升级后字段或结构变化可能导致状态条显示 `—` / 变淡 / 隐藏；需要随版本调整 `collector.mjs` 与 `inject.js`。
+- **Windows + macOS 验证**（Windows：WorkBuddy 5.13.2；macOS：5.12.3）；Linux 未测试。
+- **依赖内部数据格式**：会话 JSONL 的 `providerData.rawUsage / stepSeq / conversationRequestId`、`workbuddy.db` 的 `session_usage.credit_json`、注入依赖的 DOM 类名与属性（`.cr-input-container`、`.conversation-input[data-conversation-input-id]`、`.cr-document[data-root-id]`、`.wb-home-route`）以及兜底用的 `__wbEventBridge`，都是客户端内部实现，不是公开 API。客户端升级后字段或结构变化可能导致状态条显示 `—` / 变淡 / 隐藏；需要随版本调整 `collector.mjs` 与 `inject.js`。
 - **`tok/s` 口径**：会话平均而非实时瞬时；只统计数据已结算的步骤；`completion_tokens` 可能包含服务端回报的隐藏思考 token，因此数值可能高于纯正文速度。
-- **子代理统计**：只解析主会话的 JSONL；如果子代理写独立会话日志，其 token 与步数不计入（积分按账本求和可能仍包含）。多 Agent 重度会话的数字会偏低。
+- **子代理统计（v1.0.4 起）**：会增量读取 `<sessionId>/subagents/agent-*.jsonl`，把子代理的 Token 与积分并入状态条的 Token / 积分 / 缓存命中率合计；子代理积分取各步 `rawUsage.credit` 求和（子代理不写入 `session_usage` 账本）。轮次、步数、tok/s 仍只统计主会话，与客户端左下角一致。若以后子代理目录或字段变化，子代理部分可能漏计；多 Agent 会话首次计算需解析整个子代理目录（本机 48MB 约 1.4s，之后增量读取）。
 - **积分为流式累加**：本轮未结束时数值会持续变化，结算后才定稿。
 - **环境变量冲突**：`WORKBUDDY_REMOTE_DEBUGGING_PORT` 只有一个值；和 WorkBuddy RateBar 等使用同一变量的工具互斥，后装者覆盖前者（RateBar 默认 9339，本项目 Windows 为 `0` 随机端口 / macOS 9340）。
 - **数据口径边界**：`rounds` 以用户消息条数计；`steps` 按步序号去重；非正常格式的 JSONL 行会被跳过，个别记录缺失时对应指标可能略低，不保证与官方账单的 token 完全一致（积分来自官方账本字段）。

@@ -23,11 +23,11 @@ A real reading looks like this:
 |---|---|---|
 | `N 轮 · M 步` | **Rounds** = number of user messages in the session (including the in-flight turn); **steps** = model-call steps, deduplicated by `(conversationRequestId, stepSeq)` (includes the in-flight step) | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
 | `xx.x tok/s` | **Session average output speed** = output tokens of settled steps ÷ summed generation time of those steps. Each step's time runs from the end of the previous tool result / user message to the step's last record; tool execution and waits are excluded. Not an instant sliding window | same JSONL, `rawUsage.completion_tokens` + timestamps |
-| `53.2M tok` | **Session total tokens** = deduplicated input snapshot per request + Σ output. Multiple model steps in one request share a growing context snapshot; only the final snapshot is counted once (input includes cache hits), avoiding ~10x overcounting | same JSONL, `providerData.rawUsage` |
-| `207.36 积分` | **Session credits** = sum of `session_usage.credit_json` per request. Credits stream in while a turn is running; the number keeps rising until settled | `~/.workbuddy/workbuddy.db` (read-only) |
-| `缓存 97.5%` | **Prompt cache hit rate** = request-deduplicated Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`, floored to one decimal | same JSONL |
+| `53.2M tok` | **Session total tokens** = deduplicated input snapshot per request + Σ output, **including sub-agents**. Multiple model steps in one request share a growing context snapshot; only the final snapshot is counted once (input includes cache hits), avoiding ~10x overcounting | main JSONL + `<sessionId>/subagents/agent-*.jsonl` |
+| `207.36 积分` | **Session credits** = sum of `session_usage.credit_json` per request **+ `rawUsage.credit` from the session's sub-agent JSONL files**. Credits stream in while a turn is running; the number keeps rising until settled | `~/.workbuddy/workbuddy.db` (read-only) + sub-agent JSONL |
+| `缓存 97.5%` | **Prompt cache hit rate** = request-deduplicated Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens` (main session + sub-agents combined), floored to one decimal | main + sub-agent JSONL |
 
-Hover the bar for a detailed tooltip. While the session is `working`, the leading dot pulses. Data older than 12 s dims; the new-task/home page (`.wb-home-route`), empty sessions (0 rounds / 0 steps) or a disconnected daemon hide the bar, so a fresh conversation never inherits the previous session's numbers.
+Hover the bar for a card-style details panel: each row has a colored label (`rounds` / `speed` / `tokens` / `credits` / `cache`, plus `sub-agents` / `main session` when present), a bold value and a secondary formula line, with roomy spacing and separators, mouse-following placement and light/dark theme support. While the session is `working`, the leading dot pulses. Data older than 12 s dims; the new-task/home page (`.wb-home-route`), empty sessions (0 rounds / 0 steps) or a disconnected daemon hide the bar, so a fresh conversation never inherits the previous session's numbers. Rounds / steps / tok/s count the main session only (matching the client's own bottom-left readout); tokens / credits / cache hit rate include the session's sub-agents (Task sub-agents and team members written to `<projects>/<cwd>/<sessionId>/subagents/agent-*.jsonl`), and the panel shows the main / sub-agent split.
 
 ## Install
 
@@ -138,7 +138,7 @@ WorkBuddy renderer  ◀── inject.js (fixed bar under the composer card)
 
 - `collector.mjs` — incremental JSONL parser + read-only SQLite (`node:sqlite`) queries.
 - `agent.mjs` — daemon: waits for the CDP port, attaches to page targets, injects `inject.js`, pushes stats, serves the local stats API, and offers `--stats` / `--eval` / `--once`.
-- `inject.js` — reads the current conversation id from `__wbEventBridge` (read-only), finds the composer card, positions a `position: fixed` bar under it, formats numbers and handles states.
+- `inject.js` — resolves the current conversation id from the visible view DOM (composer container `.conversation-input[data-conversation-input-id]`, document root `.cr-document[data-root-id]`, selected sidebar card; `__wbEventBridge` is only a fallback and ignores broadcasts from background conversations), finds the composer card, positions a `position: fixed` bar under it, formats numbers and handles states.
 - `setup.mjs` / `guard.vbs` — installation, login autostart (scheduled task on Windows, LaunchAgent on macOS) and uninstallation.
 - See [`docs/architecture.md`](docs/architecture.md) for data schema, formulas and design notes.
 
@@ -151,10 +151,10 @@ WorkBuddy renderer  ◀── inject.js (fixed bar under the composer card)
 
 ## Limitations
 
-- Tested on **Windows and macOS**, WorkBuddy Desktop **5.12.3**; Linux untested.
-- Relies on client internals (`providerData.rawUsage`, `stepSeq`, `credit_json`, `__wbEventBridge`, `.cr-input-container`, etc.). App upgrades may break parsing or positioning.
+- Tested on **Windows and macOS** (Windows: WorkBuddy Desktop 5.13.2; macOS: 5.12.3); Linux untested.
+- Relies on client internals (`providerData.rawUsage`, `stepSeq`, `credit_json`, DOM classes/attributes such as `.cr-input-container`, `.conversation-input[data-conversation-input-id]`, `.cr-document[data-root-id]`, and `__wbEventBridge` as fallback). App upgrades may break parsing or positioning.
 - `tok/s` is a session average of settled steps, not an instant rate; `completion_tokens` may include hidden reasoning tokens reported by the server.
-- Only the main session JSONL is parsed; sub-agent logs stored separately are not counted (credits from the ledger may still include them).
+- Sub-agent accounting (since v1.0.4): `<sessionId>/subagents/agent-*.jsonl` is read incrementally and sub-agent tokens / credits are added to the token, credit and cache-hit totals (sub-agent credits come from each step's `rawUsage.credit`, since sub-agents are not written to `session_usage`). Rounds, steps and tok/s still cover the main session only, matching the client's bottom-left readout. If the sub-agent directory or fields change in a future client, those numbers may under-count; the first calculation for a heavy multi-agent session parses the whole sub-agent directory (~1.4 s for 48 MB here), then stays incremental.
 - Credits are streamed; an in-flight turn keeps changing until settled.
 - JSONL lines that fail to parse are skipped; token totals may differ slightly from official billing (credits come straight from the official ledger fields).
 - Unofficial tool, no affiliation; use at your own risk.

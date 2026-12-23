@@ -2,6 +2,24 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.0.4] - 2026-12-23
+
+三个改动合并发布：状态条详情浮层卡片、子代理 Token 与积分并入合计、会话绑定以当前视图 DOM 为准。
+
+### 改进
+
+- **自定义详情浮层**：悬停状态条不再用浏览器原生 `title`，改为 `#wb-statbar-tip.wbsb-tip` 浮层卡片——每行彩色标签（轮次 / 速度 / Token / 积分 / 缓存，含子代理时追加 子代理 / 主会话）+ 13px/600 数值 + 11.5px 次级口径说明，行间留白与分隔线；水平居中于鼠标并夹在视口内，位于状态条上方 10px（上方放不下则下方），`mousemove` 跟随、`mouseleave` 收起；自动适配深浅主题，`aria-label` 保留完整纯文本口径、`role="tooltip"` 同步 `aria-hidden`。
+
+### 修复
+
+- **子代理 Token 与积分并入会话合计**：WorkBuddy 把子代理 / 团队成员会话写在 `<projects>/<cwd>/<sessionId>/subagents/agent-*.jsonl`，主会话 JSONL 与 `session_usage.credit_json` 都不包含它们的消耗。`collector.mjs` 增量读取这些文件：子代理 `rawUsage.credit` 按 `(conversationRequestId, stepSeq)` 去重求和后加到主会话积分；子代理 Token 按请求去重并入 `totalTokens / inputTokens / outputTokens / cachedTokens`，缓存率按合并后的命中 ÷ 输入计算。轮次、步数、tok/s 仍只统计主会话。`computeStats()` 新增 `mainTokens / mainCredits / subagentCount / subagentSteps / subagentTokens / subagentCredits` 等字段。
+- **会话绑定以当前视图 DOM 为准**：`__wbEventBridge` 是全量广播，后台并行会话也会持续发事件，导致状态条会话 id 抖动、串到别的会话。现改为从当前对话视图 DOM 读取会话 id（`.conversation-input[data-conversation-input-id]` → `.cr-document[data-root-id]` → 侧边栏选中项），事件桥降级为兜底；`update(stats)` 校验 `stats.sessionId` 与当前视图会话一致；`agent.mjs` 在无有效会话 id 时统一推送 `{ ok:false, reason:'new_conversation' | 'session_unknown' }`，不再回退「最近活跃会话」。
+
+### 验证
+
+- Windows 5.13.2 真机：浮层 5 行 / 子代理会话 7 行正常；含 15 个子代理会话合计 1,501.45 积分 / 18.5M tok；两会话切换读数不再抖动。
+- macOS（arm64）：5 脚本语法全过、零依赖；v1.0.6 三个 DOM 选择器均存在且指向同一会话 id；无子代理时采集口径与 v1.0.3 完全一致（回归通过）；无头 Chrome 深浅主题浮层渲染、定位、aria 全通过；浮层定位读 `root.getBoundingClientRect()`，与本机贴底特判兼容。
+
 ## [1.0.3] - 2026-12-19
 
 三个改动合并发布：多 WorkBuddy 实例各自显示、状态条避让官方提示、新建会话不串旧数据。
