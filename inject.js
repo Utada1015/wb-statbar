@@ -166,24 +166,25 @@
 
   /* ---------------------------------------------------------------- 样式 */
   const CSS = `
-  /* v2.0：融入 WorkBuddy 工具栏的原生风格紧凑胶囊（32px 高，与上下文环齐平） */
-  .wbsb{position:fixed;z-index:2147483000;display:inline-flex;align-items:center;gap:7px;
-    box-sizing:border-box;height:32px;padding:0 9px 0 7px;border-radius:8px;
+  /* v2.1：融入 WorkBuddy 工具栏的极简指示（antigravity 风格：数值 + 右侧小图标，贴原生上下文环） */
+  .wbsb{position:fixed;z-index:2147483000;display:inline-flex;align-items:center;gap:10px;
+    box-sizing:border-box;height:32px;padding:0 2px;
     font-family:inherit;font-size:12px;line-height:1;letter-spacing:.01em;font-variant-numeric:tabular-nums;
     white-space:nowrap;user-select:none;pointer-events:auto;cursor:default;
     color:var(--wb-color-text-secondary,rgba(150,150,150,.92));
-    background:var(--wbsb-bg,transparent);border:1px solid transparent;
-    transition:opacity .18s ease,background .14s ease,border-color .14s ease}
-  .wbsb:hover{background:var(--wbsb-hover,rgba(128,128,128,.1));border-color:var(--wbsb-bd,rgba(128,128,128,.14))}
+    background:transparent;border:0;transition:opacity .18s ease;
+    --wbsb-accent:#3f9c66}
+  body.dark .wbsb,body.cb-dark .wbsb,body.vscode-dark .wbsb,html.dark .wbsb{--wbsb-accent:#9ed49f}
   .wbsb--hidden{opacity:0!important;visibility:hidden;pointer-events:none}
   .wbsb--stale{opacity:.42}
-  .wbsb__ring{width:16px;height:16px;flex:none;display:block}
-  .wbsb__ring-track{stroke:var(--cr-ring-track,rgba(128,128,128,.2))}
-  .wbsb__ring-prog{stroke:var(--cr-ring-progress,var(--wb-color-text-secondary,#9CA3AF));transition:stroke-dashoffset .4s ease}
-  .wbsb--live .wbsb__ring-prog{stroke:var(--wbsb-live-color,#5fd4b2)}
+  .wbsb__item{display:inline-flex;align-items:baseline;gap:1px}
   .wbsb__val{font-weight:600;color:var(--wb-color-text-primary,rgba(230,230,230,.95))}
-  .wbsb__unit{opacity:.68;font-size:10.5px;margin-left:1px}
-  .wbsb__sep{opacity:.28;margin:0 1px}
+  .wbsb__unit{opacity:.6;font-size:10.5px;margin-left:1px}
+  .wbsb__speed{display:inline-flex;align-items:center;gap:5px;font-size:12.5px}
+  .wbsb__speed .wbsb__val,.wbsb__speed .wbsb__unit{color:var(--wbsb-accent)}
+  .wbsb__speed .wbsb__unit{opacity:.78;font-size:11px;font-weight:500}
+  .wbsb__icon{width:16px;height:16px;flex:none;display:block;color:var(--wbsb-accent);opacity:.55;transition:opacity .2s ease}
+  .wbsb--live .wbsb__icon{opacity:1}
 
   /* ---- 详情浮层：antigravity 风格分区统计面板 ---- */
   .wbsb-tip{position:fixed;left:0;top:0;z-index:2147483001;box-sizing:border-box;width:376px;max-width:calc(100vw - 16px);
@@ -243,18 +244,18 @@
     root.setAttribute('role', 'status');
     root.setAttribute('aria-live', 'off');
     root.setAttribute('aria-label', 'WorkBuddy 会话状态');
-    // 原生风格 16×16 环形进度图标 + 极简三项读数（速度 / token / 积分）
+    // antigravity 风格：token / 积分（次要）+ 速度（绿高亮）+ 右侧小环图标，紧贴原生上下文环左侧
     root.innerHTML =
-      '<svg class="wbsb__ring" viewBox="0 0 16 16" aria-hidden="true">' +
-        '<circle class="wbsb__ring-track" cx="8" cy="8" r="7" fill="none" stroke-width="2"></circle>' +
-        '<circle class="wbsb__ring-prog" cx="8" cy="8" r="7" fill="none" stroke-width="2" stroke-linecap="round" ' +
-          'stroke-dasharray="43.9823" stroke-dashoffset="43.9823" transform="rotate(-90 8 8)"></circle>' +
-      '</svg>' +
-      '<span><span class="wbsb__val" data-k="tps">—</span><span class="wbsb__unit">tok/s</span></span>' +
-      '<span class="wbsb__sep">·</span>' +
-      '<span><span class="wbsb__val" data-k="tok">—</span><span class="wbsb__unit">tok</span></span>' +
-      '<span class="wbsb__sep">·</span>' +
-      '<span><span class="wbsb__val" data-k="credits">—</span><span class="wbsb__unit">积分</span></span>';
+      '<span class="wbsb__item"><span class="wbsb__val" data-k="tok">—</span><span class="wbsb__unit">tok</span></span>' +
+      '<span class="wbsb__item"><span class="wbsb__val" data-k="credits">—</span><span class="wbsb__unit">积分</span></span>' +
+      '<span class="wbsb__speed">' +
+        '<span class="wbsb__val" data-k="tps">—</span>' +
+        '<span class="wbsb__unit">tok/s</span>' +
+        '<svg class="wbsb__icon" viewBox="0 0 16 16" aria-hidden="true">' +
+          '<circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"></circle>' +
+          '<path d="M6.5 5.5 L9.7 8 L6.5 10.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>' +
+        '</svg>' +
+      '</span>';
     (document.body || document.documentElement).appendChild(root);
     root.addEventListener('mouseenter', (e) => {
       S.pointerX = typeof e.clientX === 'number' ? e.clientX : null;
@@ -540,15 +541,6 @@
     set('tps', fmtTps(d.tps));
     set('tok', fmtTok(d.totalTokens));
     set('credits', fmtCredits(d.credits));
-    // 环形图标反映上下文占用（优先 contextPercent，其次 contextUsed/contextSize）
-    const pct = d.contextPercent != null ? d.contextPercent
-      : (d.contextUsed != null && d.contextSize > 0 ? (d.contextUsed / d.contextSize) * 100 : null);
-    const ring = root.querySelector('.wbsb__ring-prog');
-    if (ring) {
-      const C = 43.9823;
-      const frac = pct != null ? Math.max(0, Math.min(1, pct / 100)) : 0;
-      ring.setAttribute('stroke-dashoffset', String((C * (1 - frac)).toFixed(2)));
-    }
     root.removeAttribute('title');
     root.setAttribute('aria-label', tooltip(d));
     const live = !!d.working;

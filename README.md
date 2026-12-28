@@ -1,11 +1,11 @@
 # wb-statbar
 
-> 给 WorkBuddy 桌面端输入框工具栏加一枚原生风格紧凑胶囊：**速度 · 会话总 token · 会话总积分**，悬停弹出分区统计面板。  
+> 给 WorkBuddy 桌面端输入框工具栏加一枚原生风格紧凑胶囊：**会话总 token · 会话总积分 · 速度**，悬停弹出分区统计面板。  
 > 全部来自本机文件的只读采集，不联网、不上传、不修改安装包。
 
 ![WorkBuddy 真机效果](assets/live-workbuddy-bar.png)
 
-> v2.0 起状态条融入工具栏：紧挨原生上下文占用环左侧，32px 高、同款环形图标与主题变量，只显示速度 / token / 积分；完整指标在悬停卡片里。
+> v2.0 起状态条融入工具栏：紧挨原生上下文占用环左侧，32px 高、同款主题变量，只显示 token / 积分 / 速度；数字在前、小环图标在后紧贴原生环（antigravity 风格）；完整指标在悬停卡片里。
 
 **中文** | [English](README.en.md) · [MIT](LICENSE) · 已验证 WorkBuddy 桌面端 5.12.3（Windows + macOS）
 
@@ -26,7 +26,7 @@ wb-statbar 只做一件事：把会话用量无缝放进 WorkBuddy 输入框工�
 - **只读本地文件**：会话日志 JSONL + `workbuddy.db`，不联网、不上传
 - **不碰安装目录**：利用 WorkBuddy 原生支持的 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 环境变量开本机调试端口，CDP 注入渲染脚本
 - **零第三方依赖**：只有 Node.js 内置模块；守护进程 + 统计接口 + 注入脚本一共 4 个源文件
-- **原生观感**：锚在 `.cr-context-usage-tooltip-trigger` 左侧，32px 高与工具栏按钮齐平，16×16 环形图标反映上下文占用，文字与配色全部使用宿主 CSS 变量，深浅色自动跟随
+- **原生观感**：锚在 `.cr-context-usage-tooltip-trigger` 左侧，32px 高与工具栏按钮齐平，速度用主题绿高亮、其后跟 16×16 圆环箭头小图标紧贴原生环，文字与配色全部使用宿主 CSS 变量，深浅色自动跟随
 - **不遮挡原生元素**：紧贴上下文环左侧，与模型选择器、官方提示各安其位；不占聊天区、不改宿主 DOM 结构
 
 ## 效果
@@ -139,7 +139,7 @@ node setup.mjs --uninstall   # 停守护、删自启、移除环境变量（保�
 
 ## 重启后没看到？
 
-1. 状态条在**输入框工具栏右侧、原生上下文占用环（圆环图标）的左边**，是一个 32px 高的紧凑胶囊：`◯ 54.4 tok/s · 8.1M tok · 0.00 积分`。圆环颜色反映上下文占用，三个数值分别是会话均速、总 token、总积分；悬停可见完整分区面板。
+1. 状态条在**输入框工具栏右侧、原生上下文占用环（圆环图标）的左边**，是一个 32px 高的紧凑胶囊：`8.1M tok  0.00 积分  54.4 tok/s ◯`（数值在前，小环图标在后贴原生环）。三个数值分别是会话总 token、总积分、会话均速；悬停可见完整分区面板。
 2. 确认 WorkBuddy 是**完全退出**（托盘退出，或任务管理器里没有 `WorkBuddy-app.exe` 进程）再启动的；只关窗口不算。
 3. `node setup.mjs --status` 看 `scheduledTask`、`health.ok`、`daemonAlive`；日志在 `%USERPROFILE%\.workbuddy\wb-statbar\logs\agent.log`，正常会看到：
 

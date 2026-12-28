@@ -1,11 +1,11 @@
 # wb-statbar
 
-> A native-style compact capsule for the WorkBuddy composer toolbar: **tok/s · session tokens · session credits**, with a hover details panel.  
+> A native-style compact capsule for the WorkBuddy composer toolbar: **session tokens · session credits · speed**, with a hover details panel.  
 > Everything is read-only from local files. No network, no upload, no patching of the app bundle.
 
 ![Live on WorkBuddy](assets/live-workbuddy-bar.png)
 
-> Since v2.0 the capsule sits to the left of the native context-usage ring in the toolbar (32 px tall, same ring icon and theme variables), showing only speed / tokens / credits; full metrics live in the hover panel.
+> Since v2.0 the capsule sits to the left of the native context-usage ring in the toolbar (32 px tall, same theme variables), showing only tokens / credits / speed — numbers first, a small ring icon on the right hugging the native ring (antigravity style); full metrics live in the hover panel.
 
 [中文](README.md) | **English** · [MIT](LICENSE) · Verified on WorkBuddy Desktop 5.12.3 (Windows + macOS)
 
@@ -111,7 +111,7 @@ Restart WorkBuddy once after uninstalling so the port closes.
 
 ### Not seeing it after a restart?
 
-- The capsule sits **in the composer toolbar, immediately left of the native context-usage ring**: `◯ 54.4 tok/s · 8.1M tok · 0.00 积分` (32 px tall, ring reflects context usage). Hover for the full panel.
+- The capsule sits **in the composer toolbar, immediately left of the native context-usage ring**: `8.1M tok  0.00 积分  54.4 tok/s ◯` (32 px tall, value first, small ring icon last touching the native ring). Hover for the full panel.
 - Make sure WorkBuddy was **fully quit** (tray / no `WorkBuddy-app.exe` in Task Manager), not just its window closed.
 - Run `node setup.mjs --status` and check `scheduledTask`, `health.ok`, `daemonAlive`; log: `%USERPROFILE%\.workbuddy\wb-statbar\logs\agent.log` (Windows logs show `[<profile>] 发现调试端口 <port>（uid=…）` / `已接管页面` once attached).
 - **Multiple WorkBuddy instances**: since v1.0.3 on Windows every profile gets its own random debugging port and the daemon attaches to each profile separately with its own collector, so all running windows show their own bar (check `node setup.mjs --status`: `health.profiles` / `health.instances`; logs show `[<profile>/.workbuddy]` prefixes). After upgrading, run the new `setup.mjs` to move the scheduled task and old env value (9340) to `0`, then **reboot Windows or sign out and back in** — reopening WorkBuddy alone is not enough because Explorer keeps the old environment value. Extra profile locations can be added via `--extra-homes "<p1>;<p2>"` or `WB_STATBAR_EXTRA_HOMES`.
