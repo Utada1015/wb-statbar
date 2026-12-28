@@ -12,22 +12,30 @@
 A real reading looks like this:
 
 ```
-● 13 轮 · 180 步 | 96.0 tok/s | 53.2M tok | 207.36 积分 | 缓存 97.5%
+8.4M tok   8.29 积分   54.0 tok/s ◯
 ```
 
 > Unofficial third-party tool. Not affiliated with Tencent, WorkBuddy or CodeBuddy.
 
 ## Metrics
 
-| Shown | Meaning | Source |
-|---|---|---|
-| `N 轮 · M 步` | **Rounds** = number of user messages in the session (including the in-flight turn); **steps** = model-call steps, deduplicated by `(conversationRequestId, stepSeq)` (includes the in-flight step) | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
-| `xx.x tok/s` | **Session average output speed** = output tokens of settled steps ÷ summed generation time of those steps. Each step's time runs from the end of the previous tool result / user message to the step's last record; tool execution and waits are excluded. Not an instant sliding window | same JSONL, `rawUsage.completion_tokens` + timestamps |
-| `53.2M tok` | **Session total tokens** = deduplicated input snapshot per request + Σ output, **including sub-agents**. Multiple model steps in one request share a growing context snapshot; only the final snapshot is counted once (input includes cache hits), avoiding ~10x overcounting | main JSONL + `<sessionId>/subagents/agent-*.jsonl` |
-| `207.36 积分` | **Session credits** = sum of `session_usage.credit_json` per request **+ `rawUsage.credit` from the session's sub-agent JSONL files**. Credits stream in while a turn is running; the number keeps rising until settled | `~/.workbuddy/workbuddy.db` (read-only) + sub-agent JSONL |
-| `缓存 97.5%` | **Prompt cache hit rate** = request-deduplicated Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens` (main session + sub-agents combined), floored to one decimal | main + sub-agent JSONL |
+The toolbar capsule only shows three items (value first, small ring icon last); everything else lives in the hover panel:
 
-Hover the bar for a card-style details panel: a **context usage segmented bar** (from the client's `context-usage` `usageByCategory`: messages / MCP / tools / system prompt / skills) and a **throughput & cache dual-line chart** (last 14 steps, speed in blue, cache hit rate in green) sit above labeled rows (`rounds` / `speed` / `tokens` / `model` / `credits` / `cache`, plus `sub-agents` / `main session` when present), each with a bold value, a secondary formula line, peak & latest speed, mouse-following placement and light/dark theme support. While the session is `working`, the leading dot pulses. Data older than 12 s dims; the new-task/home page (`.wb-home-route`), empty sessions (0 rounds / 0 steps) or a disconnected daemon hide the bar, so a fresh conversation never inherits the previous session's numbers. Rounds / steps / tok/s count the main session only (matching the client's own bottom-left readout); tokens / credits / cache hit rate include the session's sub-agents (Task sub-agents and team members written to `<projects>/<cwd>/<sessionId>/subagents/agent-*.jsonl`), and the panel shows the main / sub-agent split.
+| Shown | Where | Meaning | Source |
+|---|---|---|---|
+| `53.2M tok` | capsule | **Session total tokens** = deduplicated input snapshot per request + Σ output, **including sub-agents**. Multiple model steps in one request share a growing context snapshot; only the final snapshot is counted once (input includes cache hits), avoiding ~10x overcounting | main JSONL + `<sessionId>/subagents/agent-*.jsonl` |
+| `207.36 积分` | capsule | **Session credits** = sum of `session_usage.credit_json` per request **+ `rawUsage.credit` from the session's sub-agent JSONL files**. Credits stream in while a turn is running; the number keeps rising until settled | `~/.workbuddy/workbuddy.db` (read-only) + sub-agent JSONL |
+| `xx.x tok/s` | capsule (green) | **Session average output speed** = output tokens of settled steps ÷ summed generation time of those steps. Each step's time runs from the end of the previous tool result / user message to the step's last record; tool execution and waits are excluded. Not an instant sliding window | same JSONL, `rawUsage.completion_tokens` + timestamps |
+| `N 轮 · M 步` | hover panel · Session statistics | **Rounds** = number of user messages in the session (including the in-flight turn); **steps** = model-call steps, deduplicated by `(conversationRequestId, stepSeq)` (includes the in-flight step) | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
+| `缓存 97.5%` | hover panel | **Prompt cache hit rate** = request-deduplicated Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens` (main session + sub-agents combined), floored to one decimal | main + sub-agent JSONL |
+| `上下文 62.2%` | hover panel · top meter | Context usage = `contextTokens ÷ contextSize` from the `context-usage` record; the segmented meter is colored by the client's `usageByCategory` (Messages / MCP / System tools / system prompt / skills) | `context-usage` records in the session JSONL |
+| model / peak / latest speed / fresh input / sub-agents | hover panel | Actual model name, `tpsPeak`, `tpsLatest`, `prompt_cache_miss_tokens` of the latest step, and sub-agent count with their tokens / credits (section shown only when sub-agents exist) | session JSONL + sub-agent JSONL |
+
+Details:
+
+- Hover the capsule for the **antigravity-style details panel**: a **context** section (percentage + segmented meter + Messages / MCP / System tools / system prompt / skills / Free space breakdown), a **Throughput & cache** section (last 14 steps, speed in blue, cache hit rate in green), and a **Session statistics** section (Turns / steps, actual model, total tokens, average / peak / latest speed, cache hit, credits, model time, fresh input), plus a **sub-agents** section when present. Mouse-following placement, light/dark theme aware.
+- In the capsule, tokens / credits use secondary size and color while speed is highlighted in the theme green with a 16×16 ring-arrow icon after it; the icon is fully opaque while the session is `working` and dim otherwise. Data older than 12 s dims; the new-task/home page (`.wb-home-route`), empty sessions (0 rounds / 0 steps) or a disconnected daemon hide the bar, so a fresh conversation never inherits the previous session's numbers.
+- Rounds / steps / tok/s count the main session only (matching the client's own bottom-left readout); tokens / credits / cache hit rate include the session's sub-agents (Task sub-agents and team members written to `<projects>/<cwd>/<sessionId>/subagents/agent-*.jsonl`), and the hover panel shows the main / sub-agent split.
 
 ## Install
 

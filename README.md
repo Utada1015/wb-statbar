@@ -12,7 +12,7 @@
 一行真实读数长这样：
 
 ```
-● 13 轮 · 180 步 | 96.0 tok/s | 53.2M tok | 207.36 积分 | 缓存 97.5%
+8.4M tok   8.29 积分   54.0 tok/s ◯
 ```
 
 > 非官方第三方工具，与腾讯 / WorkBuddy / CodeBuddy 无任何关联。
@@ -39,21 +39,25 @@ wb-statbar 只做一件事：把会话用量无缝放进 WorkBuddy 输入框工�
 
 ![preview light](assets/preview-light.png)
 
-## 五项指标口径
+## 指标口径
 
-| 显示 | 含义 | 数据来源 |
-|---|---|---|
-| `N 轮 · M 步` | **轮次** = 会话里用户消息条数（含进行中的这一轮）；**步数** = 模型调用步数，按 `(conversationRequestId, stepSeq)` 去重（含进行中步骤） | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
-| `xx.x tok/s` | **会话平均输出速度** = 已结算步骤的输出 token 总数 ÷ 这些步骤的生成耗时之和。单步耗时 = 上一条工具结果 / 用户消息结束 → 本步最后一条记录；已剔除工具执行与等待。不是瞬时滑窗速度 | 同上，`rawUsage.completion_tokens` 与记录时间戳 |
-| `53.2M tok` | **会话总 token** = 按请求去重的输入快照 + Σ 输出，**含子代理**。同一请求内多个模型步共享一份逐步增长的上下文快照，只取最终快照一次（输入含缓存命中部分）；不再逐步累加，避免约一个数量级的虚高 | 主会话 JSONL + `<sessionId>/subagents/agent-*.jsonl` |
-| `207.36 积分` | **会话总积分** = `session_usage.credit_json` 各请求求和 + 同会话子代理 JSONL 的 `rawUsage.credit` 合计。积分流式累加，本轮未结算时数字会继续上涨，结算后才定稿 | `~/.workbuddy/workbuddy.db`（只读打开）+ 子代理 JSONL |
-| `缓存 97.5%` | **prompt 缓存命中率** = 按请求去重的 Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`（主会话 + 子代理合并）；向下取整到 1 位小数（99.96% 显示 99.9%，不四舍五入成 100%） | 主会话 + 子代理 JSONL |
+工具栏胶囊只常驻三项（数值在前、小环图标在后），其余指标都在悬停弹出的分区面板里：
+
+| 显示 | 位置 | 含义 | 数据来源 |
+|---|---|---|---|
+| `53.2M tok` | 工具栏胶囊 | **会话总 token** = 按请求去重的输入快照 + Σ 输出，**含子代理**。同一请求内多个模型步共享一份逐步增长的上下文快照，只取最终快照一次（输入含缓存命中部分），避免约一个数量级的虚高 | 主会话 JSONL + `<sessionId>/subagents/agent-*.jsonl` |
+| `207.36 积分` | 工具栏胶囊 | **会话总积分** = `session_usage.credit_json` 各请求求和 + 同会话子代理 JSONL 的 `rawUsage.credit` 合计。积分流式累加，本轮未结算时数字会继续上涨，结算后才定稿 | `~/.workbuddy/workbuddy.db`（只读打开）+ 子代理 JSONL |
+| `xx.x tok/s` | 工具栏胶囊（绿色高亮） | **会话平均输出速度** = 已结算步骤的输出 token 总数 ÷ 这些步骤的生成耗时之和。单步耗时 = 上一条工具结果 / 用户消息结束 → 本步最后一条记录；已剔除工具执行与等待，不是瞬时滑窗速度 | 同上，`rawUsage.completion_tokens` 与记录时间戳 |
+| `N 轮 · M 步` | 悬停面板 · Session statistics | **轮次** = 会话里用户消息条数（含进行中的这一轮）；**步数** = 模型调用步数，按 `(conversationRequestId, stepSeq)` 去重（含进行中步骤） | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
+| `缓存 97.5%` | 悬停面板 | **prompt 缓存命中率** = 按请求去重的 Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`（主会话 + 子代理合并）；向下取整到 1 位小数（99.96% 显示 99.9%，不四舍五入成 100%） | 主会话 + 子代理 JSONL |
+| `上下文 62.2%` | 悬停面板 · 顶部进度条 | 当前上下文占用 = `context-usage` 记录的 `contextTokens ÷ contextSize`；分段进度条按官方 `usageByCategory`（Messages / MCP / System tools / 系统提示词 / 技能预设）着色 | 同会话 JSONL 的 `context-usage` 记录 |
+| 模型 / 峰值 / 最新速度 / Fresh input / 子代理 | 悬停面板 | 实际模型名、`tpsPeak`、`tpsLatest`、最近一步的 `prompt_cache_miss_tokens`，以及子代理数量与其 token / 积分（含子代理时才有该分区） | 同会话 JSONL + 子代理 JSONL |
 
 细节：
 
 - 悬停胶囊弹出 **antigravity 风格分区统计面板**：「上下文」分区（百分比 + 彩色分段进度条 + Messages / MCP / System tools / 系统提示词 / 技能预设 / Free space 分项）、「Throughput & cache」分区（最近 14 步速度蓝线 + 缓存命中率绿线双曲线）、「Session statistics」分区（Turns / steps、实际模型、总 token、均速 / 峰值 / 最新速度、缓存命中、积分、模型生成耗时、Fresh input），含子代理时追加「子代理」分区。跟随鼠标定位、自动适配深浅主题。
-- 会话 `working` 时左侧状态点呼吸；数据超过 12 秒未更新会变淡；**新建任务 / 首页**（WorkBuddy 的 `main.wb-home-route`）、新会话（0 轮 0 步）或守护断连时自动隐藏，不会把上一个会话的读数带过来。
-- 轮次 / 步数 / tok/s 只统计主会话（与客户端左下角显示一致）；**Token / 积分 / 缓存命中率含同会话子代理**（`<projects>/<cwd>/<sessionId>/subagents/agent-*.jsonl`，即 Task 子代理与团队成员会话），悬停 tooltip 可看主会话与子代理拆分。
+- 胶囊里 token / 积分是次要字号与字色，速度用主题绿高亮、后面跟 16×16 圆环箭头图标；会话活跃时图标不透明、闲置半透明。数据超过 12 秒未更新整体变淡；**新建任务 / 首页**（WorkBuddy 的 `main.wb-home-route`）、新会话（0 轮 0 步）或守护断连时自动隐藏，不会把上一个会话的读数带过来。
+- 轮次 / 步数 / tok/s 只统计主会话（与客户端左下角显示一致）；**Token / 积分 / 缓存命中率含同会话子代理**（`<projects>/<cwd>/<sessionId>/subagents/agent-*.jsonl`，即 Task 子代理与团队成员会话），悬停面板可看主会话与子代理拆分。
 
 ## 安装
 
@@ -179,7 +183,7 @@ WorkBuddy 渲染进程  ◀── inject.js（fixed 定位工具栏上下文环�
 
 | 文件 | 职责 |
 |---|---|
-| `collector.mjs` | 增量解析会话 JSONL；只读查询 `workbuddy.db`；计算五项指标 |
+| `collector.mjs` | 增量解析会话 JSONL；只读查询 `workbuddy.db`；计算全部指标与上下文分项 / 速度曲线 |
 | `agent.mjs` | 守护进程：等待/自动发现本实例调试端口、CDP 接管页面、注入与推送、本机统计接口、`--stats` / `--eval` / `--once` |
 | `inject.js` | 注入渲染进程：以当前视图 DOM 确定会话 id（事件桥仅作兜底，过滤其他会话的广播）、锚在原生上下文环左侧渲染 32px 胶囊、antigravity 风格详情面板、隐藏/变淡状态 |
 | `setup.mjs` | 安装 / 卸载 / 状态：复制、写环境变量、注册计划任务（Win）/ LaunchAgent（macOS）、启停守护 |
