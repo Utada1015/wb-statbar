@@ -166,72 +166,65 @@
 
   /* ---------------------------------------------------------------- 样式 */
   const CSS = `
-  .wbsb{position:fixed;z-index:2147483000;display:flex;align-items:center;justify-content:space-between;
-    column-gap:10px;font-family:inherit;font-size:var(--wbsb-fs,13px);line-height:var(--wbsb-lh,18px);letter-spacing:.01em;
-    font-variant-numeric:tabular-nums;white-space:nowrap;user-select:none;pointer-events:auto;cursor:default;
-    color:var(--wb-color-text-secondary,rgba(150,150,150,.92));transition:opacity .18s ease}
-  .wbsb--solo{justify-content:flex-end;column-gap:7px}
+  /* v2.0：融入 WorkBuddy 工具栏的原生风格紧凑胶囊（32px 高，与上下文环齐平） */
+  .wbsb{position:fixed;z-index:2147483000;display:inline-flex;align-items:center;gap:7px;
+    box-sizing:border-box;height:32px;padding:0 9px 0 7px;border-radius:8px;
+    font-family:inherit;font-size:12px;line-height:1;letter-spacing:.01em;font-variant-numeric:tabular-nums;
+    white-space:nowrap;user-select:none;pointer-events:auto;cursor:default;
+    color:var(--wb-color-text-secondary,rgba(150,150,150,.92));
+    background:var(--wbsb-bg,transparent);border:1px solid transparent;
+    transition:opacity .18s ease,background .14s ease,border-color .14s ease}
+  .wbsb:hover{background:var(--wbsb-hover,rgba(128,128,128,.1));border-color:var(--wbsb-bd,rgba(128,128,128,.14))}
   .wbsb--hidden{opacity:0!important;visibility:hidden;pointer-events:none}
   .wbsb--stale{opacity:.42}
-  .wbsb__group{display:inline-flex;align-items:center;column-gap:7px;white-space:nowrap;flex:none}
-  .wbsb__seg{display:inline-flex;align-items:center;gap:3px}
-  .wbsb__num{font-weight:500;color:var(--wb-color-text-primary,rgba(230,230,230,.95))}
-  .wbsb--live .wbsb__num{color:var(--wb-color-text-primary,rgba(230,230,230,.95))}
-  .wbsb__sep{opacity:.3;font-weight:400}
-  .wbsb__dot{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.32;flex:none;margin-right:2px}
-  .wbsb--live .wbsb__dot{opacity:1;animation:wbsb-pulse 1.2s ease-in-out infinite}
-  @keyframes wbsb-pulse{0%,100%{opacity:.3;transform:scale(.82)}50%{opacity:1;transform:scale(1.12)}}
-  @media (prefers-reduced-motion:reduce){.wbsb--live .wbsb__dot{animation:none;opacity:1}}
-  /* ---- 详情浮层：替换原生 title，每行带彩色标签、数值与说明分层、行间留白与分隔线 ---- */
-  .wbsb-tip{position:fixed;left:0;top:0;z-index:2147483001;box-sizing:border-box;width:392px;max-width:calc(100vw - 16px);
-    padding:12px 14px 5px;border-radius:12px;font-family:inherit;font-size:12.5px;line-height:1.45;letter-spacing:.01em;
-    font-variant-numeric:tabular-nums;text-align:left;white-space:normal;pointer-events:none;user-select:none;
+  .wbsb__ring{width:16px;height:16px;flex:none;display:block}
+  .wbsb__ring-track{stroke:var(--cr-ring-track,rgba(128,128,128,.2))}
+  .wbsb__ring-prog{stroke:var(--cr-ring-progress,var(--wb-color-text-secondary,#9CA3AF));transition:stroke-dashoffset .4s ease}
+  .wbsb--live .wbsb__ring-prog{stroke:var(--wbsb-live-color,#5fd4b2)}
+  .wbsb__val{font-weight:600;color:var(--wb-color-text-primary,rgba(230,230,230,.95))}
+  .wbsb__unit{opacity:.68;font-size:10.5px;margin-left:1px}
+  .wbsb__sep{opacity:.28;margin:0 1px}
+
+  /* ---- 详情浮层：antigravity 风格分区统计面板 ---- */
+  .wbsb-tip{position:fixed;left:0;top:0;z-index:2147483001;box-sizing:border-box;width:376px;max-width:calc(100vw - 16px);
+    max-height:calc(100vh - 16px);overflow-y:auto;padding:12px 14px 10px;border-radius:12px;
+    font-family:inherit;font-size:12.5px;line-height:1.45;letter-spacing:.01em;font-variant-numeric:tabular-nums;
+    text-align:left;white-space:normal;pointer-events:none;user-select:none;
     visibility:hidden;opacity:0;transition:opacity .12s ease;
-    --t-rounds:#2563eb;--t-speed:#0f766e;--t-token:#7c3aed;--t-credit:#b45309;--t-cache:#0369a1;--t-sub:#be185d;--t-main:#475569;
     --tip-fg:#1f2328;--tip-sub:#5b6570;--tip-bg:rgba(255,255,255,.985);--tip-bd:rgba(15,23,42,.1);
-    --tip-chip:rgba(15,23,42,.06);--tip-sep:rgba(15,23,42,.08);
+    --tip-chip:rgba(15,23,42,.055);--tip-sep:rgba(15,23,42,.085);--tip-hover:rgba(15,23,42,.04);
+    --tip-blue:#3b82f6;--tip-green:#10b981;--tip-amber:#f59e0b;--tip-purple:#8b5cf6;
     --tip-shadow:0 12px 32px rgba(15,23,42,.16),0 2px 8px rgba(15,23,42,.08);
     color:var(--tip-fg);background:var(--tip-bg);border:1px solid var(--tip-bd);box-shadow:var(--tip-shadow)}
   body.dark .wbsb-tip,body.cb-dark .wbsb-tip,body.vscode-dark .wbsb-tip,html.dark .wbsb-tip{
-    --t-rounds:#7db0ff;--t-speed:#5fd4b2;--t-token:#c09bff;--t-credit:#ffc266;--t-cache:#7cd4ff;--t-sub:#f19bd3;--t-main:#b8c0cc;
-    --tip-fg:rgba(238,241,246,.96);--tip-sub:rgba(158,167,178,.95);--tip-bg:rgba(28,30,35,.97);--tip-bd:rgba(255,255,255,.1);
-    --tip-chip:rgba(255,255,255,.075);--tip-sep:rgba(255,255,255,.075);
+    --tip-fg:rgba(238,241,246,.96);--tip-sub:rgba(158,167,178,.95);--tip-bg:rgba(24,26,31,.98);--tip-bd:rgba(255,255,255,.1);
+    --tip-chip:rgba(255,255,255,.07);--tip-sep:rgba(255,255,255,.08);--tip-hover:rgba(255,255,255,.04);
+    --tip-blue:#6aa9ff;--tip-green:#4ad295;--tip-amber:#ffc266;--tip-purple:#c09bff;
     --tip-shadow:0 14px 36px rgba(0,0,0,.55),0 2px 10px rgba(0,0,0,.4)}
   .wbsb-tip--show{visibility:visible;opacity:1}
-  .wbsb-tip__head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-bottom:8px;border-bottom:1px solid var(--tip-sep)}
-  .wbsb-tip__title{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;letter-spacing:.02em;color:var(--tip-fg)}
-  .wbsb-tip__dot{width:6px;height:6px;border-radius:50%;background:#5fd4b2;box-shadow:0 0 0 3px rgba(95,212,178,.18);flex:none}
-  .wbsb-tip__badge{flex:none;font-size:10.5px;font-weight:500;letter-spacing:.03em;padding:2px 7px;border-radius:999px;color:var(--tip-sub);background:var(--tip-chip)}
-  .wbsb-tip__row{display:flex;align-items:flex-start;gap:10px;padding:8px 0}
-  .wbsb-tip__row + .wbsb-tip__row{border-top:1px solid var(--tip-sep)}
-  .wbsb-tip__label{flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:52px;height:21px;margin-top:1px;padding:0 7px;
-    border-radius:6px;font-size:11px;font-weight:600;letter-spacing:.02em;line-height:1;white-space:nowrap;
-    color:var(--tone,var(--tip-fg));background:var(--tip-chip);background:color-mix(in srgb,currentColor 13%,transparent)}
-  .wbsb-tip__label[data-tone="rounds"]{--tone:var(--t-rounds)}
-  .wbsb-tip__label[data-tone="speed"]{--tone:var(--t-speed)}
-  .wbsb-tip__label[data-tone="token"]{--tone:var(--t-token)}
-  .wbsb-tip__label[data-tone="credit"]{--tone:var(--t-credit)}
-  .wbsb-tip__label[data-tone="cache"]{--tone:var(--t-cache)}
-  .wbsb-tip__label[data-tone="sub"]{--tone:var(--t-sub)}
-  .wbsb-tip__label[data-tone="main"]{--tone:var(--t-main)}
-  .wbsb-tip__body{flex:1 1 auto;min-width:0}
-  .wbsb-tip__val{font-size:13px;font-weight:600;line-height:1.35;color:var(--tip-fg)}
-  .wbsb-tip__sub{margin-top:2px;font-size:11.5px;line-height:1.5;color:var(--tip-sub)}
-  /* ---- 上下文占用条 + 吞吐/缓存双曲线（借鉴 agy-powertools 的信息设计） ---- */
-  .wbsb-tip__viz{padding:8px 0 7px;border-bottom:1px solid var(--tip-sep)}
-  .wbsb-tip__viz + .wbsb-tip__viz{padding-top:7px}
-  .wbsb-tip__viz-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;font-size:11.5px;color:var(--tip-sub)}
-  .wbsb-tip__viz-head b{font-size:12px;font-weight:600;color:var(--tip-fg)}
-  .wbsb-tip__bar{display:flex;height:7px;border-radius:999px;overflow:hidden;background:var(--tip-chip);gap:1px}
-  .wbsb-tip__bar i{display:block;height:100%;min-width:1px}
+  .wbsb-tip__head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:9px;border-bottom:1px solid var(--tip-sep)}
+  .wbsb-tip__title{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--tip-fg)}
+  .wbsb-tip__dot{width:6px;height:6px;border-radius:50%;background:var(--tip-green);flex:none}
+  .wbsb-tip__badge{font-size:10.5px;font-weight:500;padding:2px 7px;border-radius:999px;color:var(--tip-sub);background:var(--tip-chip)}
+  .wbsb-tip__sec{padding:9px 0;border-bottom:1px solid var(--tip-sep)}
+  .wbsb-tip__sec:last-child{border-bottom:none;padding-bottom:2px}
+  .wbsb-tip__sec-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;
+    font-size:13px;font-weight:600;color:var(--tip-fg)}
+  .wbsb-tip__sec-h small{font-size:10.5px;font-weight:400;color:var(--tip-sub)}
+  .wbsb-tip__kv{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:3px 0;font-size:12px;color:var(--tip-sub)}
+  .wbsb-tip__kv b{font-size:12.5px;font-weight:600;color:var(--tip-fg);font-variant-numeric:tabular-nums}
+  .wbsb-tip__meter{position:relative;height:8px;border-radius:999px;overflow:hidden;background:var(--tip-chip);display:flex;gap:1px;margin:6px 0 5px}
+  .wbsb-tip__meter i{display:block;height:100%;min-width:1px}
   .wbsb-tip__legend{display:flex;flex-wrap:wrap;gap:3px 10px;margin-top:5px;font-size:10.5px;color:var(--tip-sub)}
   .wbsb-tip__legend span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
   .wbsb-tip__legend em{width:6px;height:6px;border-radius:2px;flex:none}
-  .wbsb-tip__chart{display:block;width:100%;height:44px;overflow:visible}
-  .wbsb-tip__chart-key{display:flex;align-items:center;gap:12px;margin-top:3px;font-size:10.5px;color:var(--tip-sub)}
-  .wbsb-tip__row{padding:6px 0}
+  .wbsb-tip__chart{display:block;width:100%;height:56px;overflow:visible}
+  .wbsb-tip__chart-key{display:flex;align-items:center;gap:12px;margin-top:4px;font-size:10.5px;color:var(--tip-sub)}
   .wbsb-tip__chart-key span{display:inline-flex;align-items:center;gap:4px}
   .wbsb-tip__chart-key i{width:10px;height:2px;border-radius:1px;display:inline-block}
+  .wbsb-tip__chip{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:5px;
+    font-size:10.5px;color:var(--tip-fg);background:var(--tip-chip)}
+  .wbsb-tip__sub{font-size:11px;color:var(--tip-sub);margin-top:3px}
   `;
 
   function ensureStyle() {
@@ -249,24 +242,19 @@
     root.className = 'wbsb wbsb--hidden';
     root.setAttribute('role', 'status');
     root.setAttribute('aria-live', 'off');
-    root.setAttribute('aria-label', 'WorkBuddy 会话状态条');
-    root.innerHTML = [
-      '<span class="wbsb__group wbsb__group--left">',
-      '<span class="wbsb__seg"><i class="wbsb__dot"></i>',
-      '<span class="wbsb__num" data-k="rounds">—</span><span data-k="ru">轮</span>',
-      '<span>·</span>',
-      '<span class="wbsb__num" data-k="steps">—</span><span data-k="su">步</span></span>',
-      '<span class="wbsb__sep">|</span>',
-      '<span class="wbsb__seg"><span class="wbsb__num" data-k="tps">—</span><span>tok/s</span></span>',
-      '</span>',
-      '<span class="wbsb__group wbsb__group--right">',
-      '<span class="wbsb__seg"><span class="wbsb__num" data-k="tok">—</span><span>tok</span></span>',
-      '<span class="wbsb__sep">|</span>',
-      '<span class="wbsb__seg"><span class="wbsb__num" data-k="credits">—</span><span>积分</span></span>',
-      '<span class="wbsb__sep">|</span>',
-      '<span class="wbsb__seg"><span>缓存</span><span class="wbsb__num" data-k="cache">—</span></span>',
-      '</span>',
-    ].join('');
+    root.setAttribute('aria-label', 'WorkBuddy 会话状态');
+    // 原生风格 16×16 环形进度图标 + 极简三项读数（速度 / token / 积分）
+    root.innerHTML =
+      '<svg class="wbsb__ring" viewBox="0 0 16 16" aria-hidden="true">' +
+        '<circle class="wbsb__ring-track" cx="8" cy="8" r="7" fill="none" stroke-width="2"></circle>' +
+        '<circle class="wbsb__ring-prog" cx="8" cy="8" r="7" fill="none" stroke-width="2" stroke-linecap="round" ' +
+          'stroke-dasharray="43.9823" stroke-dashoffset="43.9823" transform="rotate(-90 8 8)"></circle>' +
+      '</svg>' +
+      '<span><span class="wbsb__val" data-k="tps">—</span><span class="wbsb__unit">tok/s</span></span>' +
+      '<span class="wbsb__sep">·</span>' +
+      '<span><span class="wbsb__val" data-k="tok">—</span><span class="wbsb__unit">tok</span></span>' +
+      '<span class="wbsb__sep">·</span>' +
+      '<span><span class="wbsb__val" data-k="credits">—</span><span class="wbsb__unit">积分</span></span>';
     (document.body || document.documentElement).appendChild(root);
     root.addEventListener('mouseenter', (e) => {
       S.pointerX = typeof e.clientX === 'number' ? e.clientX : null;
@@ -330,33 +318,25 @@
 
   // 状态条与输入框卡片下沿同宽（左右各内缩 4px），左右两组贴边、中间留给官方居中的 AI 提示。
   // 卡片过窄（< 640px）时，两侧放不下两组，退回到卡片右下角单行右对齐。
+  // 贴在原生上下文占用环左侧，与工具栏 32px 按钮齐平；找不到锚点时回退到卡片右下角
   function applyPosition(rect) {
     const root = S.root;
     if (!root) return;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const split = rect.width >= 640;
-    root.classList.toggle('wbsb--solo', !split);
-    if (split) {
-      const left = Math.max(8, Math.min(rect.left + 4, vw - 16));
-      const width = Math.max(220, Math.min(rect.width - 8, vw - left - 8));
-      root.style.left = left + 'px';
-      root.style.width = width + 'px';
-      root.style.right = 'auto';
-      root.style.maxWidth = 'none';
-    } else {
-      root.style.left = 'auto';
-      root.style.width = 'auto';
-      root.style.maxWidth = Math.max(220, Math.min(rect.width - 8, vw - 16)) + 'px';
-      root.style.right = Math.max(8, vw - rect.right + 4) + 'px';
+    const anchor = document.querySelector('.cr-context-usage-tooltip-trigger');
+    const vw = window.innerWidth, vh = window.innerHeight;
+    if (anchor) {
+      const ar = anchor.getBoundingClientRect();
+      if (ar.width > 0 && ar.top >= 0 && ar.bottom <= vh && ar.right <= vw) {
+        const w = root.offsetWidth || 220;
+        root.style.left = Math.max(8, Math.round(ar.left - w - 8)) + 'px';
+        root.style.top = Math.max(2, Math.round(ar.top + (ar.height - 32) / 2)) + 'px';
+        return;
+      }
     }
-    const barH = root.offsetHeight || 18;
-    let top = rect.bottom + 4;
-    // 输入框贴底、下方没有余量时，落到窗口最下沿
-    if (top + barH > vh - 4) top = Math.max(2, vh - barH - 6);
-
-    root.style.top = top + 'px';
-    root.style.bottom = 'auto';
+    // 兜底：视口右下角
+    const w = root.offsetWidth || 220;
+    root.style.left = Math.max(8, vw - w - 8) + 'px';
+    root.style.top = Math.max(2, vh - 40) + 'px';
   }
 
   /* ---------------------------------------------------------------- 渲染 */
@@ -389,96 +369,96 @@
   }
 
   /* ------------------------------------------------------------ 详情浮层 */
-  // 每行：彩色标签 + 主数值 + 次级说明；有子代理时追加「子代理」「主会话」两行拆分。
-  function tipRows(d) {
-    const rows = [];
-    rows.push({ tone: 'rounds', label: '轮次', value: `${fmtInt(d.rounds)} 轮 · ${fmtInt(d.steps)} 步`, sub: '主会话模型调用步，与客户端左下角一致' });
-    const speedOut = d.mainOutputTokens != null ? d.mainOutputTokens : d.outputTokens;
-    if (d.tps != null) {
-      const extra = d.tpsPeak != null ? ` · 峰值 ${fmtTps(d.tpsPeak)} / 最新 ${fmtTps(d.tpsLatest)}` : '';
-      rows.push({ tone: 'speed', label: '速度', value: `${fmtTps(d.tps)} tok/s`, sub: `主会话输出 ${fmtTok(speedOut)} ÷ 生成耗时 ${d.genSeconds != null ? Math.round(d.genSeconds) + 's' : '—'}，已剔除工具与等待${extra}` });
-    } else {
-      rows.push({ tone: 'speed', label: '速度', value: '— tok/s', sub: '等待首个步骤结算' });
-    }
-    const fresh = d.freshInput != null && d.freshInput > 0 ? ` · 最新请求新输入 ${fmtTok(d.freshInput)}` : '';
-    rows.push({ tone: 'token', label: 'Token', value: `${fmtTok(d.totalTokens)} tok`, sub: `输入 ${fmtTok(d.inputTokens)}（缓存命中 ${fmtTok(d.cachedTokens)}）· 输出 ${fmtTok(d.outputTokens)}${fresh}` });
-    if (d.model) {
-      rows.push({ tone: 'main', label: '模型', value: d.model, sub: '当前会话最近一次调用的实际模型' });
-    }
-    rows.push({ tone: 'credit', label: '积分', value: `${fmtCredits(d.credits)} 积分`, sub: d.subagentCount > 0 ? '主会话本机账本 + 子代理求和，本轮未结算时会继续累加' : '本机账本求和，本轮未结算时会继续累加' });
-    rows.push({ tone: 'cache', label: '缓存', value: fmtPct(d.cacheHitRate), sub: 'prompt 缓存命中 ÷ 输入，向下取整到 1 位小数' });
-    if (d.subagentCount > 0) {
-      rows.push({ tone: 'sub', label: '子代理', value: `${fmtInt(d.subagentCount)} 个 · ${fmtCredits(d.subagentCredits)} 积分`, sub: `${fmtInt(d.subagentSteps)} 步 · ${fmtTok(d.subagentTokens)} tok，已计入上方 Token 与积分合计` });
-      rows.push({ tone: 'main', label: '主会话', value: `${fmtCredits(d.mainCredits)} 积分 · ${fmtTok(d.mainTokens)} tok`, sub: '轮次 / 步数 / tok/s 只统计主会话，与客户端一致' });
-    }
-    return rows;
-  }
-
-  /* 上下文占用条：按官方 context-usage 的 usageByCategory 分段着色 */
-  const num = (v) => (typeof v === 'number' && isFinite(v) ? v : (typeof v === 'string' && v.trim() !== '' && isFinite(Number(v)) ? Number(v) : 0));
+  // antigravity 风格分区统计面板：上下文分项 + 吞吐/缓存双曲线 + 会话统计 + 子代理
   const CTX_CATS = [
-    { key: 'conversation', label: '消息', color: '#5b9bff' },
-    { key: 'mcp', label: 'MCP', color: '#8b95a5' },
-    { key: 'tools', label: '工具', color: '#34b89a' },
-    { key: 'systemPrompt', label: '系统提示', color: '#f59e42' },
-    { key: 'skills', label: '技能', color: '#a78bfa' },
+    { key: 'conversation', label: 'Messages', color: '#5b9bff' },
+    { key: 'mcp', label: 'MCP 工具', color: '#8b95a5' },
+    { key: 'tools', label: 'System tools', color: '#34b89a' },
+    { key: 'systemPrompt', label: '系统提示词', color: '#f59e42' },
+    { key: 'skills', label: '技能预设', color: '#a78bfa' },
   ];
-  function contextViz(d) {
+  const num = (v) => (typeof v === 'number' && isFinite(v) ? v : (typeof v === 'string' && v.trim() !== '' && isFinite(Number(v)) ? Number(v) : 0));
+  const esc = (v) => String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const kv = (k, v) => `<div class="wbsb-tip__kv"><span>${k}</span><b>${v}</b></div>`;
+
+  function contextSection(d) {
     const used = d.contextUsed, size = d.contextSize;
     if (used == null || !size || size <= 0) return '';
     const pct = d.contextPercent != null ? d.contextPercent : (used / size) * 100;
     const bd = d.contextBreakdown || {};
-    const catSum = CTX_CATS.reduce((a, c) => a + (num(bd[c.key]) || 0), 0);
-    const scale = catSum > 0 ? Math.min(size / catSum, 1) : 1; // 分项合计通常略小于 contextUsed
-    const segs = CTX_CATS.map((c) => ({ ...c, v: Math.round((num(bd[c.key]) || 0) * scale) })).filter((x) => x.v > 0);
-    const rest = Math.max(0, Math.round(used - segs.reduce((a, x) => a + x.v, 0)));
-    const bar = segs.map((x) => `<i style="width:${(x.v / size * 100).toFixed(2)}%;background:${x.color}"></i>`).join('')
-      + (rest > 0 ? `<i style="width:${(rest / size * 100).toFixed(2)}%;background:var(--tip-sub);opacity:.45"></i>` : '');
-    const legend = segs.length
-      ? '<div class="wbsb-tip__legend">' + segs.map((x) => `<span><em style="background:${x.color}"></em>${x.label} ${fmtTok(x.v)}</span>`).join('') + '</div>'
-      : '';
-    return '<div class="wbsb-tip__viz">' +
-      '<div class="wbsb-tip__viz-head"><span>上下文</span><b>' + pct.toFixed(1) + '% · ' + fmtTok(used) + ' / ' + fmtTok(size) + '</b></div>' +
-      '<div class="wbsb-tip__bar">' + bar + '</div>' + legend + '</div>';
+    const cats = CTX_CATS.map((c) => ({ ...c, v: num(bd[c.key]) })).filter((x) => x.v > 0);
+    const sum = cats.reduce((a, x) => a + x.v, 0);
+    const scale = sum > 0 ? Math.min(size / sum, 1) : 1;
+    const items = cats.map((x) => ({ ...x, v: Math.round(x.v * scale) }));
+    const rest = Math.max(0, Math.round(used - items.reduce((a, x) => a + x.v, 0)));
+    const bar = items.map((x) => `<i style="width:${(x.v / size * 100).toFixed(2)}%;background:${x.color}"></i>`).join('')
+      + (rest > 0 ? `<i style="width:${(rest / size * 100).toFixed(2)}%;background:var(--tip-sub);opacity:.4"></i>` : '');
+    const list = items.map((x) => kv(`<span style="display:inline-flex;align-items:center;gap:6px"><em style="width:7px;height:7px;border-radius:2px;background:${x.color};display:inline-block"></em>${x.label}</span>`,
+      `${fmtTok(x.v)} · ${((x.v / size) * 100).toFixed(1)}%`)).join('');
+    return '<div class="wbsb-tip__sec">' +
+      '<div class="wbsb-tip__sec-h"><span>上下文</span><small>' + pct.toFixed(1) + '% used</small></div>' +
+      kv('已用 / 上限', `${fmtTok(used)} / ${fmtTok(size)}`) +
+      '<div class="wbsb-tip__meter">' + bar + '</div>' +
+      (list ? '<div style="margin-top:5px">' + list + '</div>' : '') +
+      (rest > 0 ? kv('Free space', `${fmtTok(rest)} · ${((rest / size) * 100).toFixed(1)}%`) : '') +
+      '</div>';
   }
 
-  /* 吞吐与缓存双曲线：最近 14 个模型步，蓝线速度、绿线缓存命中率 */
-  function chartViz(d) {
-    const s = Array.isArray(d.series) ? d.series.filter((x) => x && x.t != null) : [];
-    if (s.length < 2) return '';
-    const W = 364, H = 44, pad = 3;
-    const maxT = Math.max(20, ...s.map((x) => x.t)) * 1.12;
-    const xAt = (i) => pad + (i / (s.length - 1)) * (W - pad * 2);
+  function chartSection(d) {
+    const s0 = Array.isArray(d.series) ? d.series.filter((x) => x && x.t != null) : [];
+    if (s0.length < 2) return '';
+    const W = 348, H = 56, pad = 3;
+    const maxT = Math.max(20, ...s0.map((x) => x.t)) * 1.12;
+    const xAt = (i) => pad + (i / (s0.length - 1)) * (W - pad * 2);
     const yT = (v) => H - pad - (v / maxT) * (H - pad * 2);
     const yC = (v) => H - pad - ((v == null ? 0 : Math.min(100, v)) / 100) * (H - pad * 2);
-    const path = (fn) => s.map((x, i) => (i ? 'L' : 'M') + xAt(i).toFixed(1) + ' ' + fn(x).toFixed(1)).join(' ');
-    const avgT = s.reduce((a, x) => a + x.t, 0) / s.length;
-    const dots = s.map((x, i) => `<circle cx="${xAt(i).toFixed(1)}" cy="${yT(x.t).toFixed(1)}" r="1.7" fill="#5b9bff"/>`).join('');
-    return '<div class="wbsb-tip__viz">' +
-      '<div class="wbsb-tip__viz-head"><span>吞吐 &amp; 缓存 · 最近 ' + s.length + ' 步</span><b>均 ' + fmtTps(avgT) + ' tok/s</b></div>' +
+    const path = (fn) => s0.map((x, i) => (i ? 'L' : 'M') + xAt(i).toFixed(1) + ' ' + fn(x).toFixed(1)).join(' ');
+    const avgT = s0.reduce((a, x) => a + x.t, 0) / s0.length;
+    const dots = s0.map((x, i) => `<circle cx="${xAt(i).toFixed(1)}" cy="${yT(x.t).toFixed(1)}" r="1.7" fill="var(--tip-blue)"/>`).join('');
+    return '<div class="wbsb-tip__sec">' +
+      '<div class="wbsb-tip__sec-h"><span>Throughput &amp; cache</span><small>last ' + s0.length + ' avg ' + fmtTps(avgT) + ' tok/s</small></div>' +
       '<svg class="wbsb-tip__chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
-        '<path d="' + path((x) => yC(x.c)) + '" fill="none" stroke="#4ad295" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity=".95"/>' +
-        '<path d="' + path((x) => yT(x.t)) + '" fill="none" stroke="#5b9bff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '<path d="' + path((x) => yC(x.c)) + '" fill="none" stroke="var(--tip-green)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '<path d="' + path((x) => yT(x.t)) + '" fill="none" stroke="var(--tip-blue)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
         dots +
-        '<circle cx="' + xAt(s.length - 1).toFixed(1) + '" cy="' + yC(s[s.length - 1].c).toFixed(1) + '" r="2.4" fill="#4ad295"/>' +
+        '<circle cx="' + xAt(s0.length - 1).toFixed(1) + '" cy="' + yC(s0[s0.length - 1].c).toFixed(1) + '" r="2.4" fill="var(--tip-green)"/>' +
       '</svg>' +
-      '<div class="wbsb-tip__chart-key"><span><i style="background:#5b9bff"></i>速度 tok/s</span><span><i style="background:#4ad295"></i>缓存命中 %</span></div>' +
+      '<div class="wbsb-tip__chart-key"><span><i style="background:var(--tip-blue)"></i>Speed (tok/s)</span><span><i style="background:var(--tip-green)"></i>Cache hit rate (%)</span></div>' +
+      '</div>';
+  }
+
+  function statsSection(d) {
+    const speedOut = d.mainOutputTokens != null ? d.mainOutputTokens : d.outputTokens;
+    let h = '<div class="wbsb-tip__sec"><div class="wbsb-tip__sec-h"><span>Session statistics</span></div>';
+    h += kv('Turns / steps', `${fmtInt(d.rounds)} / ${fmtInt(d.steps)}`);
+    if (d.model) h += kv('Actual model', esc(d.model));
+    h += kv('Total tokens', fmtTok(d.totalTokens));
+    h += kv('Average speed', `${fmtTps(d.tps)} tok/s`);
+    if (d.tpsPeak != null) h += kv('Peak speed', `${fmtTps(d.tpsPeak)} tok/s`);
+    if (d.tpsLatest != null) h += kv('Latest speed', `${fmtTps(d.tpsLatest)} tok/s`);
+    h += kv('Cache hit', fmtPct(d.cacheHitRate));
+    h += kv('Credits', `${fmtCredits(d.credits)} 积分`);
+    if (d.genSeconds != null) h += kv('Model time', Math.round(d.genSeconds) + 's');
+    if (d.freshInput != null && d.freshInput > 0) h += kv('Fresh input', fmtTok(d.freshInput));
+    h += `<div class="wbsb-tip__sub">均速口径：输出 ${fmtTok(speedOut)} ÷ 生成耗时 ${d.genSeconds != null ? Math.round(d.genSeconds) + 's' : '—'}（已剔除工具与等待）；积分含子代理，本轮未结算时会继续累加。</div>`;
+    return h + '</div>';
+  }
+
+  function subagentSection(d) {
+    if (!(d.subagentCount > 0)) return '';
+    return '<div class="wbsb-tip__sec">' +
+      '<div class="wbsb-tip__sec-h"><span><span class="wbsb-tip__chip">子代理 ' + fmtInt(d.subagentCount) + '</span></span></div>' +
+      kv('Subagent tokens', fmtTok(d.subagentTokens)) +
+      kv('Subagent steps', fmtInt(d.subagentSteps)) +
+      kv('Subagent credits', fmtCredits(d.subagentCredits) + ' 积分') +
+      kv('Combined total', fmtTok(d.totalTokens)) +
+      kv('Main session', fmtTok(d.mainTokens) + ' · ' + fmtCredits(d.mainCredits) + ' 积分') +
       '</div>';
   }
 
   function tipHtml(d) {
-    const rows = tipRows(d).map((r) =>
-      '<div class="wbsb-tip__row">' +
-        '<span class="wbsb-tip__label" data-tone="' + r.tone + '">' + r.label + '</span>' +
-        '<div class="wbsb-tip__body">' +
-          '<div class="wbsb-tip__val">' + r.value + '</div>' +
-          '<div class="wbsb-tip__sub">' + r.sub + '</div>' +
-        '</div>' +
-      '</div>'
-    ).join('');
     return '<div class="wbsb-tip__head"><span class="wbsb-tip__title"><i class="wbsb-tip__dot"></i>WorkBuddy 状态条</span><span class="wbsb-tip__badge">本机只读</span></div>' +
-      contextViz(d) + chartViz(d) +
-      '<div class="wbsb-tip__rows">' + rows + '</div>';
+      contextSection(d) + chartSection(d) + statsSection(d) + subagentSection(d);
   }
 
   function ensureTip() {
@@ -557,12 +537,18 @@
     }
     const q = (k) => root.querySelector('[data-k="' + k + '"]');
     const set = (k, v) => { const el = q(k); if (el && el.textContent !== v) el.textContent = v; };
-    set('rounds', fmtInt(d.rounds));
-    set('steps', fmtInt(d.steps));
     set('tps', fmtTps(d.tps));
     set('tok', fmtTok(d.totalTokens));
     set('credits', fmtCredits(d.credits));
-    set('cache', fmtPct(d.cacheHitRate));
+    // 环形图标反映上下文占用（优先 contextPercent，其次 contextUsed/contextSize）
+    const pct = d.contextPercent != null ? d.contextPercent
+      : (d.contextUsed != null && d.contextSize > 0 ? (d.contextUsed / d.contextSize) * 100 : null);
+    const ring = root.querySelector('.wbsb__ring-prog');
+    if (ring) {
+      const C = 43.9823;
+      const frac = pct != null ? Math.max(0, Math.min(1, pct / 100)) : 0;
+      ring.setAttribute('stroke-dashoffset', String((C * (1 - frac)).toFixed(2)));
+    }
     root.removeAttribute('title');
     root.setAttribute('aria-label', tooltip(d));
     const live = !!d.working;
@@ -577,15 +563,14 @@
     try {
       hookBridge();
       if (!S.root) return;
-      // 以界面 DOM 为准同步当前会话；新建任务 / 首页会清掉旧会话 id 并隐藏，避免带出上一个会话的读数
       const sid = syncSession();
       if (!sid) {
         S.root.classList.add('wbsb--hidden');
         hideTip();
         return;
       }
-      const rect = findComposerRect();
-      if (!rect || rect.width < 200) {
+      const anchor = document.querySelector('.cr-context-usage-tooltip-trigger');
+      if (!anchor) {
         S.root.classList.add('wbsb--hidden');
         hideTip();
         return;
@@ -596,7 +581,7 @@
         hideTip();
         return;
       }
-      applyPosition(rect);
+      applyPosition(null);
       S.root.classList.remove('wbsb--hidden');
       S.root.classList.toggle('wbsb--stale', Date.now() - S.lastPush > STALE_MS);
       if (S.tipShown) positionTip();

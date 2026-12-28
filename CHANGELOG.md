@@ -2,6 +2,21 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [2.0.0] - 2026-12-29
+
+v2.0：状态条融入 WorkBuddy 原生工具栏，详情面板升级为 antigravity 风格分区统计。
+
+### 变更
+
+- **紧凑原生胶囊**：输入框上只保留 `速度 · token · 积分` 三项极简读数，锚在原生上下文占用环（`.cr-context-usage-tooltip-trigger`）左侧，32px 高与工具栏按钮齐平；16×16 环形图标用宿主 `--cr-ring-*` 变量反映上下文占用，移除原先卡片下沿的左右分组文字与贴底特判。
+- **antigravity 风格详情面板**：改为「上下文」（百分比 + 彩色分段进度条 + Messages / MCP / System tools / 系统提示词 / 技能预设 / Free space 分项）、「Throughput & cache」（最近 14 步速度/缓存双曲线）、「Session statistics」（Turns/steps、实际模型、总 token、均速/峰值/最新速度、缓存命中、积分、模型耗时、Fresh input）及「子代理」分区；不再用彩色标签行平铺。
+- 预览页工具栏补齐原生上下文环模拟，展示 v2.0 胶囊与面板。
+
+### 验证
+
+- macOS（arm64）+ WorkBuddy 5.13.2：胶囊精确落在上下文环左侧 8px、32px 高齐平，三项读数与环形进度取自真实会话；悬停面板 3 分区 17 项键值 + 双曲线渲染正常。
+- 无头 Chrome 预览页深浅主题均通过；零第三方依赖、只读、不联网保持不变。
+
 ## [1.0.5] - 2026-12-28
 
 借鉴 agy-powertools 的上下文与吞吐信息设计，丰富详情浮层卡片（状态条本体不变）。

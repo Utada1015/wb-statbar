@@ -133,6 +133,7 @@
   textarea#mock-input::placeholder { color: var(--text-3); }
   .composer-tools { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
   .tools-left, .tools-right { display: flex; align-items: center; gap: 8px; }
+  .cr-context-usage-tooltip-trigger { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; }
   .tbtn {
     display: inline-flex; align-items: center; gap: 5px;
     height: 26px; padding: 0 10px; border-radius: 999px;
@@ -205,7 +206,7 @@
 
     <div class="composer-wrap">
       <div class="composer-inner">
-        <div class="composer-card" id="composer-card">
+        <div class="composer-card conversation-input" id="composer-card" data-conversation-input-id="00000000-0000-4000-8000-000000000001">
           <textarea id="mock-input" rows="2" placeholder="发消息或创建任务，/ 调用指令，@ 文件或对话"></textarea>
           <div class="composer-tools">
             <div class="tools-left">
@@ -213,7 +214,14 @@
               <span class="tbtn">完全权限</span>
             </div>
             <div class="tools-right">
-              <span class="tbtn model">DeepSeek-V4.1-Flash <span>▾</span></span>
+              <span class="cr-context-usage-tooltip-trigger" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 16 16" class="cr-context-usage__ring">
+                  <circle cx="8" cy="8" r="7" fill="none" stroke="var(--cr-ring-track, rgba(128,128,128,.2))" stroke-width="2"></circle>
+                  <circle cx="8" cy="8" r="7" fill="none" stroke="var(--cr-ring-progress, #9CA3AF)" stroke-width="2" stroke-linecap="round" stroke-dasharray="43.9823" stroke-dashoffset="21.2" transform="rotate(-90 8 8)"></circle>
+                </svg>
+              </span>
+              <span class="tbtn model">Hy4.1 flash <span>▾</span></span>
+              <span class="tbtn plus" style="background:var(--text);color:var(--bg);font-size:12px">▲</span>
             </div>
           </div>
         </div>
