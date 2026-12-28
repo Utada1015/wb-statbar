@@ -3,7 +3,7 @@
 > A native-style compact capsule for the WorkBuddy composer toolbar: **session tokens · session credits · speed**, with a hover details panel.  
 > Everything is read-only from local files. No network, no upload, no patching of the app bundle.
 
-![Live on WorkBuddy](assets/live-workbuddy-bar.png)
+![Live on WorkBuddy](assets/live-workbuddy-bar.png?v=2)
 
 > Since v2.0 the capsule sits to the left of the native context-usage ring in the toolbar (32 px tall, same theme variables), showing only tokens / credits / speed — numbers first, a small ring icon on the right hugging the native ring (antigravity style); full metrics live in the hover panel.
 

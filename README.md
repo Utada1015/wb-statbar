@@ -3,7 +3,7 @@
 > 给 WorkBuddy 桌面端输入框工具栏加一枚原生风格紧凑胶囊：**会话总 token · 会话总积分 · 速度**，悬停弹出分区统计面板。  
 > 全部来自本机文件的只读采集，不联网、不上传、不修改安装包。
 
-![WorkBuddy 真机效果](assets/live-workbuddy-bar.png)
+![WorkBuddy 真机效果](assets/live-workbuddy-bar.png?v=2)
 
 > v2.0 起状态条融入工具栏：紧挨原生上下文占用环左侧，32px 高、同款主题变量，只显示 token / 积分 / 速度；数字在前、小环图标在后紧贴原生环（antigravity 风格）；完整指标在悬停卡片里。
 
@@ -33,11 +33,11 @@ wb-statbar 只做一件事：把会话用量无缝放进 WorkBuddy 输入框工�
 
 | WorkBuddy 真机（深色） | 预览页 · 深色 |
 |---|---|
-| ![真机](assets/live-workbuddy-bar.png) | ![preview dark](assets/preview-dark.png) |
+| ![真机](assets/live-workbuddy-bar.png?v=2) | ![preview dark](assets/preview-dark.png?v=2) |
 
 预览页浅色：
 
-![preview light](assets/preview-light.png)
+![preview light](assets/preview-light.png?v=2)
 
 ## 指标口径
 
