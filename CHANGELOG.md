@@ -2,6 +2,22 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.0.5] - 2026-12-28
+
+借鉴 agy-powertools 的上下文与吞吐信息设计，丰富详情浮层卡片（状态条本体不变）。
+
+### 改进
+
+- **上下文占用分段条**：`collector.mjs` 读取客户端 `context-usage` 记录的 `usageByCategory`（`systemPrompt / conversation / tools / mcp / skills`），在详情卡片顶部渲染彩色分段进度条与百分比、分项图例；对应 `contextBreakdown` / `contextPercent` 字段。
+- **吞吐 & 缓存双曲线**：按最近 14 个模型步的逐步速度与缓存命中率绘制双曲线（纯 SVG，零第三方依赖），附区间均速；对应 `series` 字段。
+- **速度 / Token / 模型补充**：新增 `tpsPeak`（峰值速度）、`tpsLatest`（最新速度）、`freshInput`（最近一步非缓存输入）、`model`（实际模型名），在详情行与 `aria-label` 中展示。
+- 预览页 `preview.html` 的虚构快照同步补齐示例字段。
+
+### 验证
+
+- macOS（arm64）+ WorkBuddy 5.13.2：真实会话上下文 48.7% / 467.9k÷960k、5 项官方分项、14 步双曲线、峰值 261.6 tok/s、模型 `hy4.1-flash-free` 全部渲染正常；无头 Chrome 深浅主题均通过；无分项/曲线数据时优雅降级省略对应区块。
+- 状态条本体、零依赖、只读、本机贴底与隐藏提示个性化均不受影响。
+
 ## [1.0.4] - 2026-12-23
 
 三个改动合并发布：状态条详情浮层卡片、子代理 Token 与积分并入合计、会话绑定以当前视图 DOM 为准。

@@ -98,6 +98,9 @@ function newState(file) {
     reqs: new Map(),       // key=conversationRequestId -> { input, cached, output }，用于 token 总量/缓存率
     credits: 0,            // Σ providerData.rawUsage.credit（按 step 去重；主会话以 DB 账本为准，子代理用它求和）
     boundary: null,
+    contextUsage: null,    // 最近一条 context-usage 的 usageByCategory（官方上下文分项）
+    lastModel: '',         // 最近一次模型调用的名称
+    freshInput: null,      // 最近一步的非缓存输入 token（prompt_cache_miss_tokens）
   };
 }
 
@@ -109,6 +112,9 @@ function resetState(st) {
   st.reqs = new Map();
   st.credits = 0;
   st.boundary = null;
+  st.contextUsage = null;
+  st.lastModel = '';
+  st.freshInput = null;
 }
 
 function consumeRecord(st, d) {
@@ -124,6 +130,11 @@ function consumeRecord(st, d) {
   }
   if (type === 'function_call_result') {
     st.boundary = ts || st.boundary;
+    return;
+  }
+  // 官方上下文分项快照（systemPrompt / conversation / tools / mcp / skills）
+  if (type === 'context-usage' && d.usageByCategory && typeof d.usageByCategory === 'object') {
+    st.contextUsage = d.usageByCategory;
     return;
   }
   const isStepRecord = type === 'reasoning' || type === 'function_call' || (type === 'message' && d.role === 'assistant');
@@ -144,6 +155,12 @@ function consumeRecord(st, d) {
   const usage = extractUsage(d, pd);
   if (usage) {
     step.usage = usage;
+    step.model = pd.model || pd.requestModelName || pd.requestModelId || step.model;
+    if (ts) st.lastModel = step.model || st.lastModel;
+    if (pd.rawUsage) {
+      const miss = num(pd.rawUsage.prompt_cache_miss_tokens);
+      if (miss > 0) st.freshInput = miss;
+    }
     if (usage.credit != null && !step.hasCredit) {
       step.hasCredit = true;
       st.credits += usage.credit;
@@ -400,16 +417,27 @@ export class Collector {
     // tok/s：仍按模型步计算（速度本就是逐步口径，与 token 总量口径无关）
     let speedOut = 0, speedDur = 0;
     let usageSteps = 0;
+    let tpsPeak = null, tpsLatest = null;
+    const series = [];
     for (const step of state.steps.values()) {
       if (step.usage) {
         usageSteps += 1;
         const dur = (step.end - step.start) / 1000;
         if (dur > 0.05 && step.usage.output > 0) {
+          const stepTps = step.usage.output / dur;
           speedOut += step.usage.output;
           speedDur += dur;
+          if (tpsPeak == null || stepTps > tpsPeak) tpsPeak = stepTps;
+          tpsLatest = stepTps;
+          const inTok = step.usage.input;
+          series.push({
+            t: round(stepTps, 1),
+            c: inTok > 0 ? round((step.usage.cached / inTok) * 100, 1) : null,
+          });
         }
       }
     }
+    const recentSeries = series.length > 14 ? series.slice(-14) : series;
     const meta = this._sessionMeta(sid) || {};
     const cred = this._credits(sid);
     // 主会话积分以 DB 账本为准（无记录时退回主 JSONL 的 rawUsage.credit 合计）；再加子代理积分
@@ -447,6 +475,14 @@ export class Collector {
       subagentCredits: subCredits,
       contextUsed: cred.contextUsed,
       contextSize: cred.contextSize,
+      contextPercent: cred.contextUsed != null && cred.contextSize > 0
+        ? round((cred.contextUsed / cred.contextSize) * 100, 1) : null,
+      contextBreakdown: state.contextUsage || null,
+      model: state.lastModel || meta.model || '',
+      freshInput: state.freshInput,
+      tpsPeak: tpsPeak != null ? round(tpsPeak, 1) : null,
+      tpsLatest: tpsLatest != null ? round(tpsLatest, 1) : null,
+      series: recentSeries,
       genSeconds: round(speedDur, 1),
       generatedAt,
     };

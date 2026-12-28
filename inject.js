@@ -217,6 +217,21 @@
   .wbsb-tip__body{flex:1 1 auto;min-width:0}
   .wbsb-tip__val{font-size:13px;font-weight:600;line-height:1.35;color:var(--tip-fg)}
   .wbsb-tip__sub{margin-top:2px;font-size:11.5px;line-height:1.5;color:var(--tip-sub)}
+  /* ---- 上下文占用条 + 吞吐/缓存双曲线（借鉴 agy-powertools 的信息设计） ---- */
+  .wbsb-tip__viz{padding:8px 0 7px;border-bottom:1px solid var(--tip-sep)}
+  .wbsb-tip__viz + .wbsb-tip__viz{padding-top:7px}
+  .wbsb-tip__viz-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;font-size:11.5px;color:var(--tip-sub)}
+  .wbsb-tip__viz-head b{font-size:12px;font-weight:600;color:var(--tip-fg)}
+  .wbsb-tip__bar{display:flex;height:7px;border-radius:999px;overflow:hidden;background:var(--tip-chip);gap:1px}
+  .wbsb-tip__bar i{display:block;height:100%;min-width:1px}
+  .wbsb-tip__legend{display:flex;flex-wrap:wrap;gap:3px 10px;margin-top:5px;font-size:10.5px;color:var(--tip-sub)}
+  .wbsb-tip__legend span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+  .wbsb-tip__legend em{width:6px;height:6px;border-radius:2px;flex:none}
+  .wbsb-tip__chart{display:block;width:100%;height:44px;overflow:visible}
+  .wbsb-tip__chart-key{display:flex;align-items:center;gap:12px;margin-top:3px;font-size:10.5px;color:var(--tip-sub)}
+  .wbsb-tip__row{padding:6px 0}
+  .wbsb-tip__chart-key span{display:inline-flex;align-items:center;gap:4px}
+  .wbsb-tip__chart-key i{width:10px;height:2px;border-radius:1px;display:inline-block}
   `;
 
   function ensureStyle() {
@@ -339,6 +354,7 @@
     let top = rect.bottom + 4;
     // 输入框贴底、下方没有余量时，落到窗口最下沿
     if (top + barH > vh - 4) top = Math.max(2, vh - barH - 6);
+
     root.style.top = top + 'px';
     root.style.bottom = 'auto';
   }
@@ -356,6 +372,9 @@
     if (d.totalTokens != null) {
       lines.push(`Token 合计 ${fmtTok(d.totalTokens)}：输入 ${fmtTok(d.inputTokens)}（缓存命中 ${fmtTok(d.cachedTokens)}）· 输出 ${fmtTok(d.outputTokens)}`);
     }
+    if (d.contextPercent != null) lines.push(`上下文 ${d.contextPercent}%：${fmtTok(d.contextUsed)} / ${fmtTok(d.contextSize)}`);
+    if (d.tpsPeak != null) lines.push(`峰值速度 ${fmtTps(d.tpsPeak)} tok/s · 最新 ${fmtTps(d.tpsLatest)} tok/s`);
+    if (d.model) lines.push(`模型 ${d.model}`);
     if (d.subagentCount > 0) {
       lines.push(`含子代理 ${fmtInt(d.subagentCount)} 个：${fmtInt(d.subagentSteps)} 步 · Token ${fmtTok(d.subagentTokens)} · 积分 ${fmtCredits(d.subagentCredits)}（已计入上面 Token 与积分合计）`);
       lines.push(`主会话：Token ${fmtTok(d.mainTokens)} · 积分 ${fmtCredits(d.mainCredits)}`);
@@ -376,11 +395,16 @@
     rows.push({ tone: 'rounds', label: '轮次', value: `${fmtInt(d.rounds)} 轮 · ${fmtInt(d.steps)} 步`, sub: '主会话模型调用步，与客户端左下角一致' });
     const speedOut = d.mainOutputTokens != null ? d.mainOutputTokens : d.outputTokens;
     if (d.tps != null) {
-      rows.push({ tone: 'speed', label: '速度', value: `${fmtTps(d.tps)} tok/s`, sub: `主会话输出 ${fmtTok(speedOut)} ÷ 生成耗时 ${d.genSeconds != null ? Math.round(d.genSeconds) + 's' : '—'}，已剔除工具与等待` });
+      const extra = d.tpsPeak != null ? ` · 峰值 ${fmtTps(d.tpsPeak)} / 最新 ${fmtTps(d.tpsLatest)}` : '';
+      rows.push({ tone: 'speed', label: '速度', value: `${fmtTps(d.tps)} tok/s`, sub: `主会话输出 ${fmtTok(speedOut)} ÷ 生成耗时 ${d.genSeconds != null ? Math.round(d.genSeconds) + 's' : '—'}，已剔除工具与等待${extra}` });
     } else {
       rows.push({ tone: 'speed', label: '速度', value: '— tok/s', sub: '等待首个步骤结算' });
     }
-    rows.push({ tone: 'token', label: 'Token', value: `${fmtTok(d.totalTokens)} tok`, sub: `输入 ${fmtTok(d.inputTokens)}（缓存命中 ${fmtTok(d.cachedTokens)}）· 输出 ${fmtTok(d.outputTokens)}` });
+    const fresh = d.freshInput != null && d.freshInput > 0 ? ` · 最新请求新输入 ${fmtTok(d.freshInput)}` : '';
+    rows.push({ tone: 'token', label: 'Token', value: `${fmtTok(d.totalTokens)} tok`, sub: `输入 ${fmtTok(d.inputTokens)}（缓存命中 ${fmtTok(d.cachedTokens)}）· 输出 ${fmtTok(d.outputTokens)}${fresh}` });
+    if (d.model) {
+      rows.push({ tone: 'main', label: '模型', value: d.model, sub: '当前会话最近一次调用的实际模型' });
+    }
     rows.push({ tone: 'credit', label: '积分', value: `${fmtCredits(d.credits)} 积分`, sub: d.subagentCount > 0 ? '主会话本机账本 + 子代理求和，本轮未结算时会继续累加' : '本机账本求和，本轮未结算时会继续累加' });
     rows.push({ tone: 'cache', label: '缓存', value: fmtPct(d.cacheHitRate), sub: 'prompt 缓存命中 ÷ 输入，向下取整到 1 位小数' });
     if (d.subagentCount > 0) {
@@ -388,6 +412,58 @@
       rows.push({ tone: 'main', label: '主会话', value: `${fmtCredits(d.mainCredits)} 积分 · ${fmtTok(d.mainTokens)} tok`, sub: '轮次 / 步数 / tok/s 只统计主会话，与客户端一致' });
     }
     return rows;
+  }
+
+  /* 上下文占用条：按官方 context-usage 的 usageByCategory 分段着色 */
+  const num = (v) => (typeof v === 'number' && isFinite(v) ? v : (typeof v === 'string' && v.trim() !== '' && isFinite(Number(v)) ? Number(v) : 0));
+  const CTX_CATS = [
+    { key: 'conversation', label: '消息', color: '#5b9bff' },
+    { key: 'mcp', label: 'MCP', color: '#8b95a5' },
+    { key: 'tools', label: '工具', color: '#34b89a' },
+    { key: 'systemPrompt', label: '系统提示', color: '#f59e42' },
+    { key: 'skills', label: '技能', color: '#a78bfa' },
+  ];
+  function contextViz(d) {
+    const used = d.contextUsed, size = d.contextSize;
+    if (used == null || !size || size <= 0) return '';
+    const pct = d.contextPercent != null ? d.contextPercent : (used / size) * 100;
+    const bd = d.contextBreakdown || {};
+    const catSum = CTX_CATS.reduce((a, c) => a + (num(bd[c.key]) || 0), 0);
+    const scale = catSum > 0 ? Math.min(size / catSum, 1) : 1; // 分项合计通常略小于 contextUsed
+    const segs = CTX_CATS.map((c) => ({ ...c, v: Math.round((num(bd[c.key]) || 0) * scale) })).filter((x) => x.v > 0);
+    const rest = Math.max(0, Math.round(used - segs.reduce((a, x) => a + x.v, 0)));
+    const bar = segs.map((x) => `<i style="width:${(x.v / size * 100).toFixed(2)}%;background:${x.color}"></i>`).join('')
+      + (rest > 0 ? `<i style="width:${(rest / size * 100).toFixed(2)}%;background:var(--tip-sub);opacity:.45"></i>` : '');
+    const legend = segs.length
+      ? '<div class="wbsb-tip__legend">' + segs.map((x) => `<span><em style="background:${x.color}"></em>${x.label} ${fmtTok(x.v)}</span>`).join('') + '</div>'
+      : '';
+    return '<div class="wbsb-tip__viz">' +
+      '<div class="wbsb-tip__viz-head"><span>上下文</span><b>' + pct.toFixed(1) + '% · ' + fmtTok(used) + ' / ' + fmtTok(size) + '</b></div>' +
+      '<div class="wbsb-tip__bar">' + bar + '</div>' + legend + '</div>';
+  }
+
+  /* 吞吐与缓存双曲线：最近 14 个模型步，蓝线速度、绿线缓存命中率 */
+  function chartViz(d) {
+    const s = Array.isArray(d.series) ? d.series.filter((x) => x && x.t != null) : [];
+    if (s.length < 2) return '';
+    const W = 364, H = 44, pad = 3;
+    const maxT = Math.max(20, ...s.map((x) => x.t)) * 1.12;
+    const xAt = (i) => pad + (i / (s.length - 1)) * (W - pad * 2);
+    const yT = (v) => H - pad - (v / maxT) * (H - pad * 2);
+    const yC = (v) => H - pad - ((v == null ? 0 : Math.min(100, v)) / 100) * (H - pad * 2);
+    const path = (fn) => s.map((x, i) => (i ? 'L' : 'M') + xAt(i).toFixed(1) + ' ' + fn(x).toFixed(1)).join(' ');
+    const avgT = s.reduce((a, x) => a + x.t, 0) / s.length;
+    const dots = s.map((x, i) => `<circle cx="${xAt(i).toFixed(1)}" cy="${yT(x.t).toFixed(1)}" r="1.7" fill="#5b9bff"/>`).join('');
+    return '<div class="wbsb-tip__viz">' +
+      '<div class="wbsb-tip__viz-head"><span>吞吐 &amp; 缓存 · 最近 ' + s.length + ' 步</span><b>均 ' + fmtTps(avgT) + ' tok/s</b></div>' +
+      '<svg class="wbsb-tip__chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
+        '<path d="' + path((x) => yC(x.c)) + '" fill="none" stroke="#4ad295" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity=".95"/>' +
+        '<path d="' + path((x) => yT(x.t)) + '" fill="none" stroke="#5b9bff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
+        dots +
+        '<circle cx="' + xAt(s.length - 1).toFixed(1) + '" cy="' + yC(s[s.length - 1].c).toFixed(1) + '" r="2.4" fill="#4ad295"/>' +
+      '</svg>' +
+      '<div class="wbsb-tip__chart-key"><span><i style="background:#5b9bff"></i>速度 tok/s</span><span><i style="background:#4ad295"></i>缓存命中 %</span></div>' +
+      '</div>';
   }
 
   function tipHtml(d) {
@@ -401,6 +477,7 @@
       '</div>'
     ).join('');
     return '<div class="wbsb-tip__head"><span class="wbsb-tip__title"><i class="wbsb-tip__dot"></i>WorkBuddy 状态条</span><span class="wbsb-tip__badge">本机只读</span></div>' +
+      contextViz(d) + chartViz(d) +
       '<div class="wbsb-tip__rows">' + rows + '</div>';
   }
 
