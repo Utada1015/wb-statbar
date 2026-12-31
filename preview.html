@@ -199,7 +199,7 @@
             <span class="tool-chip"><i></i>汇总 86 步</span>
           </div>
           <p>状态条融入输入框工具栏：胶囊贴在原生上下文占用环左侧，只显示会话总 token、总积分与平均 tok/s（数值在前、圆环箭头图标在后）；点击胶囊在输入框卡片上方展开数据仪表面板，再次点击或点击面板外 / 按 ESC 关闭，数值每 1.5 秒从本机账本刷新一次。</p>
-          <p class="muted">数据全部来自本机只读采集，不联网、不上传；点击胶囊查看上下文分项、吞吐与缓存曲线、会话统计、子代理与每轮明细。</p>
+          <p class="muted">数据全部来自本机只读采集，不联网、不上传；点击胶囊查看上下文分项、吞吐与缓存曲线、会话统计、子代理与每轮明细。面板顶栏可切换「统计 / 概览」，两页同宽（440px）且同高（取两页默认内容所需高度的较大者，切换不跳宽、不跳高、不跳位）；概览里展开长列表不撑高面板，超出部分在面板内滚动：概览是任务与产出卡片视图（任务进度、工具调用分布、文件变更、产物），与统计页分工不重复——用量与子代理明细只在统计页。</p>
         </div>
       </div>
     </div>
@@ -290,7 +290,30 @@
       {id: 'agent-0001', name: 'general-purpose', description: '代码检索', steps: 18, tokens: 180000, input: 170000, output: 10000, cached: 155040, cacheRate: 91.2, credits: 2.80},
       {id: 'agent-0002', name: 'general-purpose', description: '文档整理', steps: 15, tokens: 150000, input: 140000, output: 10000, cached: 121100, cacheRate: 86.5, credits: 2.30},
       {id: 'agent-0003', name: 'general-purpose', description: '依赖检查', steps: 9, tokens: 90000, input: 84000, output: 6000, cached: 70560, cacheRate: 84.0, credits: 1.30}
-    ]
+    ],
+    todos: [
+      {id: 1, subject: '审阅项目代码与仓库现状', status: 'completed'},
+      {id: 2, subject: '实现概览视图卡片', status: 'completed'},
+      {id: 3, subject: '在 Mac 上做非侵入式验证', status: 'in_progress'},
+      {id: 4, subject: '发布到 GitHub 并补文档', status: 'pending'}
+    ],
+    fileChanges: {
+      total: 7, add: 2, modify: 4, delete: 1,
+      files: [
+        {path: '/Users/demo/wb-statbar/collector.mjs', op: 'modify'},
+        {path: '/Users/demo/wb-statbar/inject.js', op: 'modify'},
+        {path: '/Users/demo/wb-statbar/preview.html', op: 'modify'},
+        {path: '/Users/demo/wb-statbar/README.md', op: 'modify'},
+        {path: '/Users/demo/wb-statbar/docs/overview.md', op: 'add'},
+        {path: '/Users/demo/wb-statbar/assets/overview.png', op: 'add'}
+      ]
+    },
+    artifacts: [
+      {name: 'session-overview.html', contentType: 'document', mimeType: 'text/html', size: 48210},
+      {name: 'stats.json', contentType: 'code', mimeType: 'application/json', size: 12864},
+      {name: 'preview.png', contentType: 'image', mimeType: 'image/png', size: 236110}
+    ],
+    artifactCount: 3
   };
   var data = JSON.parse(JSON.stringify(SAMPLE));
   var scene = 'snapshot';

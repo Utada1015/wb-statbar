@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
-export const VERSION = '1.0.0';
+export const VERSION = '3.0.0';
 
 let DatabaseSync = null;
 try {
@@ -109,6 +109,9 @@ function freshState() {
     modelSteps: new Map(), // providerData.model -> 模型步数（按 step 去重）
     taskCalls: [],         // 主会话 Task/Agent 调用的 { name, description, prompt }（用于子代理命名）
     firstUserText: '',     // 首条 user 消息文本（子代理文件用于与 Task prompt 匹配）
+    todos: new Map(),      // 数字 taskId -> { id, subject, status }（由 TaskCreate / TaskUpdate 重建）
+    todoPending: new Map(),// callId -> { subject }（TaskCreate 已调用、等待结果回填数字 id）
+    fileChanges: new Map(),// path -> 'add'|'modify'|'delete'（acp-terminal-state.turnFileChanges，按 path 去重取最后一次操作）
   };
 }
 
@@ -145,6 +148,20 @@ function parseArgs(args) {
     } catch (e) { /* ignore */ }
   }
   return null;
+}
+
+// 解析 function_call_result 的输出文本（{ type:'text', text } / 字符串 / content 数组）
+function resultText(d) {
+  const o = d && d.output;
+  if (typeof o === 'string') return o;
+  if (Array.isArray(o)) return contentText(o);
+  if (o && typeof o === 'object') {
+    if (typeof o.text === 'string') return o.text;
+    if (o.content != null) return contentText(o.content);
+    if (o.output != null && o.output !== o) return resultText({ output: o.output });
+  }
+  if (d && d.content != null) return contentText(d.content);
+  return '';
 }
 
 const TASK_TOOL_RE = /^(task|agent|subagent)$/i;
@@ -190,6 +207,19 @@ function consumeRecord(st, d) {
       st.toolPending.delete(cid);
       if (ts && t0 && ts >= t0) st.toolTimeMs += ts - t0;
     }
+    // 待办：TaskCreate 的数字 id 只在结果文本里（"Task #N created successfully: subject"），按 callId 回填
+    if (cid && st.todoPending.has(cid)) {
+      const p = st.todoPending.get(cid);
+      st.todoPending.delete(cid);
+      const txt = resultText(d);
+      const m = /Task\s+#(\d+)\s+created/i.exec(txt);
+      if (m) {
+        const id = Number(m[1]);
+        const prev = st.todos.get(id);
+        const subject = (prev && prev.subject) || p.subject || txt.replace(/^[^:]*:\s*/, '').trim();
+        st.todos.set(id, { id, subject, status: (prev && prev.status) || 'pending' });
+      }
+    }
     return;
   }
   if (type === 'function_call') {
@@ -212,6 +242,36 @@ function consumeRecord(st, d) {
         }
       }
     }
+    // 待办：TaskCreate 记下 subject 等结果回填 id；TaskUpdate 直接改状态 / 标题
+    if (d.name === 'TaskCreate') {
+      const a = parseArgs(d.arguments);
+      const cid = d.callId || d.call_id;
+      if (a && cid) {
+        const subject = typeof a.subject === 'string' ? a.subject.trim() : '';
+        st.todoPending.set(cid, { subject });
+      }
+    } else if (d.name === 'TaskUpdate') {
+      const a = parseArgs(d.arguments);
+      const tid = a && a.taskId != null && a.taskId !== '' ? Number(a.taskId) : NaN;
+      if (Number.isFinite(tid)) {
+        let t = st.todos.get(tid);
+        if (!t) { t = { id: tid, subject: '', status: 'pending' }; st.todos.set(tid, t); }
+        if (typeof a.subject === 'string' && a.subject.trim()) t.subject = a.subject.trim();
+        if (typeof a.status === 'string' && a.status.trim()) t.status = a.status.trim().toLowerCase();
+      }
+    }
+  }
+  // 文件变更：终端状态记录里的 turnFileChanges（按 path 去重，最后一次操作覆盖之前的）
+  if (type === 'acp-terminal-state') {
+    const list = pd && Array.isArray(pd.turnFileChanges) ? pd.turnFileChanges : null;
+    if (list) {
+      for (const c of list) {
+        if (!c || typeof c.path !== 'string' || !c.path) continue;
+        const op = typeof c.operation === 'string' ? c.operation.trim().toLowerCase() : '';
+        st.fileChanges.set(c.path, op === 'add' || op === 'modify' || op === 'delete' ? op : 'modify');
+      }
+    }
+    return;
   }
   // 官方上下文分项快照（systemPrompt / conversation / tools / mcp / skills）
   if (type === 'context-usage' && d.usageByCategory && typeof d.usageByCategory === 'object') {
@@ -286,6 +346,7 @@ export class Collector {
     this.dbPath = path.join(this.home, 'workbuddy.db');
     this.cache = new Map();     // sessionId -> { file, state, checkedAt }
     this.subCache = new Map();  // sessionId -> { dir, dirExists, checkedAt, agents: Map<file, { file, state }> }
+    this.artCache = new Map();  // sessionId -> { sig, list }（artifact-index 按 mtime+size 缓存）
     this.db = null;
     this.dbError = null;
   }
@@ -516,6 +577,45 @@ export class Collector {
     return out;
   }
 
+  /* ------------------------------------------------------- 产物（artifacts） */
+  // <home>/artifact-index/<sessionId>.json 由客户端维护（文件可能较大，且每 1.5 秒都会被调用），
+  // 这里按 mtime + size 缓存，只有文件真正变化时才重新读取解析。
+  _artifacts(sessionId) {
+    const empty = { count: 0, list: [] };
+    if (!/^[A-Za-z0-9_-]{6,}$/.test(String(sessionId || ''))) return empty;
+    const file = path.join(this.home, 'artifact-index', sessionId + '.json');
+    let stat;
+    try { stat = fs.statSync(file); } catch (e) { this.artCache.delete(sessionId); return empty; }
+    if (!stat.isFile()) return empty;
+    const sig = `${stat.mtimeMs}:${stat.size}`;
+    let entry = this.artCache.get(sessionId);
+    if (!entry || entry.sig !== sig) {
+      const list = [];
+      try {
+        const obj = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const arr = obj && Array.isArray(obj.artifacts) ? obj.artifacts : [];
+        for (const a of arr) {
+          if (!a || typeof a !== 'object') continue;
+          const name = typeof a.name === 'string' && a.name.trim() ? a.name.trim()
+            : (typeof a.title === 'string' && a.title.trim() ? a.title.trim() : '未命名');
+          list.push({
+            name,
+            contentType: typeof a.contentType === 'string' ? a.contentType : '',
+            mimeType: typeof a.mimeType === 'string' ? a.mimeType : '',
+            size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : null,
+          });
+        }
+      } catch (e) { /* 损坏时不猜数 */ }
+      entry = { sig, list };
+      this.artCache.set(sessionId, entry);
+      if (this.artCache.size > 24) {
+        const first = this.artCache.keys().next().value;
+        if (first !== sessionId) this.artCache.delete(first);
+      }
+    }
+    return { count: entry.list.length, list: entry.list.slice(0, 30) };
+  }
+
   /* -------------------------------------------------------------- 指标 */
   computeStats(sessionId) {
     const sid = String(sessionId || '').trim();
@@ -590,7 +690,30 @@ export class Collector {
     const topTools = [...state.topTools.entries()]
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name))
-      .slice(0, 6);
+      .slice(0, 8);
+    // 待办：TaskCreate / TaskUpdate 重建的任务列表，按 id 升序
+    const todos = [...state.todos.values()]
+      .map((t) => ({ id: t.id, subject: t.subject || '', status: t.status || 'pending' }))
+      .sort((a, b) => a.id - b.id);
+    // 文件变更：按 path 去重聚合（取最后一次 operation），计数基于去重后的结果
+    let fcAdd = 0, fcModify = 0, fcDelete = 0;
+    const fcAll = [];
+    for (const [p, op] of state.fileChanges) {
+      if (op === 'add') fcAdd += 1;
+      else if (op === 'delete') fcDelete += 1;
+      else fcModify += 1;
+      fcAll.push({ path: p, op });
+    }
+    fcAll.sort((a, b) => a.path.localeCompare(b.path));
+    const fileChanges = {
+      total: fcAll.length,
+      add: fcAdd,
+      modify: fcModify,
+      delete: fcDelete,
+      files: fcAll.slice(0, 60),
+    };
+    // 产物：读 artifact-index（按 mtime/size 缓存）
+    const art = this._artifacts(sid);
     return {
       ok: true,
       sessionId: sid,
@@ -637,6 +760,11 @@ export class Collector {
       models,
       roundsList,
       subagents: sub.list,
+      // 概览视图（方案 A）
+      todos,
+      fileChanges,
+      artifacts: art.list,
+      artifactCount: art.count,
       generatedAt,
     };
   }

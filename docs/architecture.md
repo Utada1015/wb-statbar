@@ -2,6 +2,19 @@
 
 这份文档说明 wb-statbar 的数据口径、内部结构、注入方式和持久化设计，方便二次开发或适配 WorkBuddy 新版本。
 
+## 0. v3.0 现状速览（2026-12-31，与旧章节冲突时以本节为准）
+
+- **版本**：`collector.mjs` / `inject.js` / `package.json` 统一 `3.0.0`。
+- **共存方式（A 方案）**：`setup.mjs` 把 wb-statbar 注册为 WorkBuddy 用户级 MCP server —— 写 `<wb-home>/mcp.json` 的 `mcpServers['wb-statbar'] = { command: <稳定 node>, args: [<install>/agent.mjs, '--mcp', '--wb-home', <home>] }`，并按客户端 `computeTrustConfigHash`（`sha256(command|sortedArgs|sortedEnvKeys[|cwd])` + `::name`）写 `<wb-home>/mcp-approvals.json` 信任条目；`~/.workbuddy` 与 `~/.workbuddy-ai` 都写。WorkBuddy 启动时拉起 `agent.mjs --mcp`（stdio 行分隔 JSON-RPC：应答 `initialize` / `ping` / `tools/list`〔空工具〕，其余 -32601），退出（stdin end/close/error 或 SIGINT/SIGTERM）即退出；**不再注册 launchd / 计划任务**，安装 / 卸载时清理旧版 LaunchAgent / 计划任务 / 启动脚本 / `~/.zprofile` 旧导出。
+- **环境变量**：统一 `WORKBUDDY_REMOTE_DEBUGGING_PORT=0`（随机端口 + 自动发现）。Windows 写用户环境变量；macOS `launchctl setenv`（当前登录会话）+ `~/.zprofile` 中带标记的一行 `export`。
+- **MCP 降级**：`apiServer` 监听 9341 遇 `EADDRINUSE`（旧实例在跑）时，`--mcp` 进程**不退出**，降级为纯 MCP 应答并每 15s 重试监听接管（`scheduleApiRetry`）；非 MCP 模式仍让位退出。`--mcp` 拿到 9341 才写 pid 文件。
+- **冷启动自重启（relaunch）**：MCP/守护模式下，若 WorkBuddy 在运行但没有任何可用 CDP 端口，按冷却 / 限流 / 熔断策略带 `--env WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 重启 WorkBuddy 一次（`relaunchWatch` / `relaunchDecision` / `runRelaunchHelper`，状态与日志写 `<home>/wb-statbar/relaunch-state.json`、`relaunch.log`；`WB_STATBAR_NO_RELAUNCH=1` 关闭）。helper 通过 `--relaunch-helper` 子进程运行，退出后重新拉起/等待 WorkBuddy 并写回结果。
+- **面板**：440px 宽、两页签（统计 / 概览）**同宽同高**（`refreshTip` 临时清空 `S.expand`，用离屏 `.wbsb-tip` 容器 `measureHeight` 量两页折叠态自然高取较大者存 `S.panelH`，`positionTip` 以 `height = clamp(panelH, 120, avail)` 落定，`top = anchorTop - 8 - 目标高`）；底边钉在胶囊上方；`topLimit()` 让顶边不进入 `.workbuddy-topbar`（高度 64px 的 `-webkit-app-region: drag` 区），`.wbsb` / `.wbsb-tip` 同时设 `-webkit-app-region: no-drag`；页签头 sticky；切页签 / 关闭复位展开与滚动。
+- **概览页**：任务进度（TaskCreate/TaskUpdate 重建，默认 10 条）、工具调用分布（topTools top 8）、文件变更（`acp-terminal-state.turnFileChanges` 路径去重，默认 6 条，明细上限 60）、产物（`artifact-index/<sid>.json`，默认 6 条，上限 30）；展开按钮 `.wbsb-tip__more[data-wbsb-more]` 走 `click` 切换（`mousedown` 只 preventDefault），展开不改变面板高度、内部滚动，数据 1.5s 刷新保持展开。
+- **统计页**：上下文 / 吞吐与缓存 / 会话统计 / 子代理 / 每轮明细；有子代理时合计标签为「总 token（含子代理）」「总积分（含子代理）」，不再有单独的「合计（含子代理）」行；各板块标题前有 12×12 线性小符号（`SEC_ICONS`）。
+- **胶囊**：hover / 激活为 C-pill 药丸（999px 圆角、白玻底、阴影、上浮 1px），窄栏降级 `wbsb--compact → --mini → --tight`；面板锚在胶囊正上方，右缘与胶囊右缘对齐。
+- 下文第 1～8 节保留各阶段的实现笔记；与本节冲突的旧描述（launchd、计划任务、supervisor、382px 面板、hover 出详情等）均已过时。
+
 ## 1. 总览
 
 ```
@@ -147,6 +160,7 @@ Token 用量从记录中按优先级提取。**总量按 request 去重**：同�
 - **样式**：13 px、行高 18 px、数字 500 字重 `tabular-nums`；颜色取自宿主 CSS 变量：文字 `--wb-color-text-secondary`，数字 `--wb-color-text-primary`，分隔符 0.3 透明度；`working` 时状态点呼吸动画（`prefers-reduced-motion` 下关闭）。
 - **v2.0 紧凑胶囊 UI**：`inject.js` 不再在卡片下沿铺文字，而是锚在 `.cr-context-usage-tooltip-trigger` 左侧渲染 32px 高胶囊（与原工具栏按钮齐平，仅显示 `totalTokens / credits / tps`）。样式全部用宿主 CSS 变量，hover 触发详情面板；找不到锚点时兜底视口右下角。
 - **v2.1 交互与数据仪表（方案 B）**：hover 只做胶囊浮起，点击切换面板；面板锚在输入框卡片上方、右缘对齐胶囊右缘；段标题全中文：上下文 / 吞吐与缓存 / 会话统计 / 子代理 / 每轮明细；`collector.mjs` 新增 `toolCalls` / `toolTimeSec` / `topTools` / `reasoningTokens` / `models` / `roundsList` / `subagents[]`（`subagent_name`+`description` 来自主会话 `Agent`/`task` 调用参数，与各子代理文件配对）。
+- **v3.0 面板**：`#wb-statbar-tip.wbsb-tip` 改为 **440px**、两页签（`data-wbsb-view="stats|overview"`），锚在胶囊正上方（右缘对齐胶囊右缘）；同宽同高见第 0 节；overview 包含任务进度 / 工具调用分布 / 文件变更 / 产物；`S.expand` 记录长列表展开状态（`todos/files/artifacts`），`setView`、`hideTip` 复位；`onTipDown` 处理页签（mousedown 即切换）、对 `.wbsb-tip__more` 只 preventDefault，`onTipClick` 处理展开按钮与页签兜底；`positionTip` 避开标题栏拖拽区；`refreshTip` 重写 `innerHTML` 前后保存/恢复 `scrollTop`（绕开 Chromium 滚动锚定）；`tip.style.height = clamp(panelH,120,avail)`，`.wbsb-tip` 的 `transition` 含 `height .16s, top .16s`。section 标题由 `secHead(name, right)` 生成，带 `SEC_ICONS` 小图标。
 - **v2.0.1 布局（antigravity 风格）**：顺序 `token → 积分 → 速度`，速度在最右、绿色高亮，其右侧再跟一个 16×16 圆环箭头 SVG 图标紧贴原生环（距离 8px）；去掉分隔点与胶囊底色边框，数字在前、图标在后；上下文占用不再由自绘进度环表达（原生环本身体现）。
 - **详情可视化（v1.0.5+）**：`collector.mjs` 新增 `contextBreakdown`（最近一条 `context-usage` 的 `usageByCategory`）、`contextPercent`、`model`、`tpsPeak`、`tpsLatest`、`freshInput`（最近一步 `prompt_cache_miss_tokens`）与 `series`（最近 14 步 `{t: tok/s, c: cache%}`）。`inject.js` 据此在详情浮层顶部渲染上下文彩色分段进度条与吞吐/缓存双曲线（纯 SVG，零依赖），速度行附峰值/最新速度、Token 行附最新请求新输入、新增模型行；无分项/曲线数据时自动省略对应区块。
 - **详情浮层（v1.0.4+）**：不再用原生 `title`，改为挂在 `body` 下的 `#wb-statbar-tip.wbsb-tip`（`position: fixed; z-index: 2147483001; width: 392px; max-width: calc(100vw - 16px); pointer-events: none`）。`mouseenter` 时按 `tipRows(d)` 渲染：头部「WorkBuddy 状态条 / 本机只读」，5 个基础行（`轮次 / 速度 / Token / 积分 / 缓存`），有子代理时追加 `子代理 / 主会话` 两行；每行是彩色标签 chip（`data-tone`：rounds 蓝、speed 青、token 紫、credit 金、cache 天蓝、sub 粉、main 灰）+ 13px/600 数值 + 11.5px 次要色口径说明，行间 8px 上下留白 + 1px 分隔线。浮层默认在状态条上方 10px、水平居中于鼠标 `clientX` 并夹在视口内（上方放不下则放到下方），`mousemove` 跟随，`mouseleave` 或状态条隐藏/会话切换时关闭。配色用主题变量：浅色默认白底深字，`body.dark / body.cb-dark / body.vscode-dark / html.dark` 下切换深色。`root.title` 移除，口径文本仍写入 `aria-label` 供读屏。
@@ -159,6 +173,8 @@ Token 用量从记录中按优先级提取。**总量按 request 去重**：同�
 - **幂等**：同版本同构建重复注入只 `remount()`；不同构建会 `destroy()` 旧实例（移除根节点、样式、事件桥订阅与定时器）。
 
 ## 5. 安装与持久化（setup.mjs / guard.vbs）
+
+> **v3.0 起以第 0 节为准**：不再写 launchd / 计划任务 / 启动脚本；`setup.mjs` 写 `mcp.json` 与 `mcp-approvals.json`（信任 hash 见 `trustMaterial` / `trustHash` / `approvalKeyFor`，与客户端 `computeTrustConfigHash` 一致），清理旧版自启（`cleanOldAutostart`），环境变量统一为 `0`（`setEnvPort`），停掉旧守护后由 WorkBuddy 拉起 MCP 进程；`--status` 输出 `mcp[]`、`relaunch`、`legacy`。下面的旧流程仅作历史参考。
 
 - **复制**：`agent.mjs`、`collector.mjs`、`inject.js`、`guard.vbs`、`preview.html`、`README.md`、`setup.mjs` → `%USERPROFILE%\.workbuddy\wb-statbar\`（从安装目录运行时跳过复制）。
 - **环境变量**：Windows 用 `[Environment]::SetEnvironmentVariable('WORKBUDDY_REMOTE_DEBUGGING_PORT','0','User')`（`0` = 每个实例随机调试端口；守护扫描回环端口并按页面 uid 匹配 profile；注意此变量改动后要重启 Windows 或注销重登，Explorer 才会把新值传给新开的 WorkBuddy；旧版固定值 9340 会影响多实例，安装器会改为 0）；macOS 仍为 `9340`（`launchctl setenv` + LaunchAgent + `~/.zprofile`）。WorkBuddy 主进程读取该变量并追加 `remote-debugging-port`，会广播 `WM_SETTINGCHANGE`，但运行中的旧进程仍需重启才生效。

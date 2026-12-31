@@ -2,6 +2,53 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [3.0.0] - 2026-12-31
+
+v3.0：与 WorkBuddy 共生（用户级 MCP server 拉起，不再依赖 launchd / 计划任务）+ 数据仪表面板重做（统计 / 概览双页签）+ 概览页（任务进度 / 工具调用分布 / 文件变更 / 产物）。
+
+### 共存方式（A 方案）
+
+- `setup.mjs` 把 wb-statbar 注册为 WorkBuddy 用户级 MCP server：写入 `<wb-home>/mcp.json` 的 `mcpServers['wb-statbar']`（`node agent.mjs --mcp --wb-home <home>`），并在 `<wb-home>/mcp-approvals.json` 写入对应的信任条目（信任 hash 与客户端 `computeTrustConfigHash` 一致，已用本机既有 MCP 记录复算验证）；`~/.workbuddy` 与 `~/.workbuddy-ai` 同时存在的都写。
+- `agent.mjs --mcp`：WorkBuddy 启动时拉起、退出时（stdin 关闭）随之结束；stdio 只应答 MCP `initialize` / `ping` / `tools/list`（空工具），指标仍走本机 `127.0.0.1:9341`。9341 被旧实例占用时降级为纯 MCP 应答并每 15s 重试接管，不让 WorkBuddy 的 MCP 会话失败。
+- 冷启动自重启：WorkBuddy 在跑但没有调试端口（被官方更新器重启丢了 env 等）时，守护按冷却 / 限流 / 熔断策略带 `WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 重启 WorkBuddy 一次；`WB_STATBAR_NO_RELAUNCH=1` 可关。
+- 安装 / 卸载会清理旧版自启残留（macOS LaunchAgents、Windows 计划任务与启动脚本、旧环境变量），不再注册 launchd / 计划任务；`supervisor.mjs` 不再是必需组件。
+- `setup.mjs --status` 输出改为 MCP 条目 / 信任状态 / relaunch 状态 / 旧自启残留。
+
+### 概览页（方案 A）
+
+- 面板顶栏新增「统计 | 概览」页签。概览页四张卡：**任务进度**（TaskCreate / TaskUpdate 重建的进度条 + 列表，默认 10 条可展开）、**工具调用分布**（按名字的次数 chips，top 8）、**文件变更**（`turnFileChanges` 按路径去重，A/M/D 标记 + basename，默认 6 条可展开，明细上限 60）、**产物**（`artifact-index` 的名称 / 类型 / 大小，默认 6 条可展开，明细上限 30）。
+- 概览与统计**分工不重复**：token / 积分 / 缓存 / 均速 / 模型、子代理明细只在统计页；工具的总次数 / 总用时在统计页，概览只给分布。
+- 长列表默认折叠，点「展开其余 N 个文件 / 项 / 个」可展开全部，展开后按钮变「收起」；展开**不撑高面板**（统一高度按两页折叠态计算），超出部分在面板内滚动；切页签或关闭面板自动复位展开状态。数据 1.5s 刷新时保持展开。
+- collector 新增输出 `todos`、`fileChanges`（`{total, add, modify, delete, files}`）、`artifacts`（`[{name, contentType, mimeType, size}]`）与 `artifactCount`。
+
+### 统计页
+
+- 上下文分项、吞吐与缓存双曲线、会话统计、子代理（仅存在时，含主会话拆分与逐项明细）、每轮明细。
+- 有子代理时「会话统计」的合计标签写明「总 token（含子代理）」「总积分（含子代理）」，并移除子代理块里重复的「合计（含子代理）」行。
+- 每个板块标题前加 12×12 线性小符号（上下文=同心环、吞吐与缓存=脉冲线、会话统计=柱状图、子代理=分支节点、每轮明细=列表、任务进度=勾选框、工具调用分布=终端提示符、文件变更=文档折角、产物=立方体）。
+
+### 交互与面板
+
+- 面板宽 440px（两页同宽），高 = 两页**默认折叠**内容所需高度的较大者（封顶可用空间），切换页签不跳宽 / 不跳高 / 不跳位；底边始终贴在胶囊上方 8px；高度变化（数据增长）有 0.16s 过渡。
+- 面板改锚在**胶囊正上方**（不再按输入框卡片顶边定位），右缘与胶囊右缘对齐。
+- 面板顶部不会压进窗口标题栏（`.workbuddy-topbar`，`-webkit-app-region: drag`）——此前内容长时把页签按钮送到拖拽区里，鼠标点不动；同时 `.wbsb` 与 `.wbsb-tip` 加 `-webkit-app-region: no-drag` 双保险。
+- 页签头改成 sticky 吸顶：面板内部滚动时页签始终可点；切页签回到顶部（并修正 Chromium 滚动锚定在 `innerHTML` 重写后把面板带到底部的问题）。
+- 胶囊 hover / 激活态改为药丸形浮起（999px 圆角、白玻底、柔光阴影、上浮 1px）；窄栏 / 右侧面板打开时按 compact → mini → tight 依次降级，不再挤到左侧按钮。
+- 子代理明细、每轮明细等沿用原采集口径；`tooltip` 文本与 `aria-label` 同步更新。
+
+### 修复
+
+- 长会话统计页高度顶到屏幕顶部时「概览」页签点不动（拖拽区吞鼠标事件）。
+- 概览页数据少时与统计页高度不一致、切换割裂。
+- 概览页展开长列表后撑高面板（现为固定高度内滚动）。
+- 面板重写 `innerHTML` 后滚动位置被滚动锚定带到底部。
+- `contextPercent` 为字符串时 `toFixed` 报错的防御（`Number()` + `isFinite`）。
+
+### 验证
+
+- macOS（arm64）+ WorkBuddy 5.13.2 真机：胶囊、统计页、概览页、双页签切换、长列表展开 / 收起、短会话（9 轮 103 步）与长会话（66 轮 800+ 步）两页同宽 440px 同高、展开不改变高度只在面板内滚动、底边恒在胶囊上方 8px。离屏 `measureHeight` 只在折叠态内容上计算，`refreshTip` 用 try/finally 恢复展开状态。
+- 无头 Chrome（1262×900）加载 `preview.html`：v3.0.0 注入无控制台错误，深 / 浅主题面板各截一张（`assets/preview-dark.png`、`assets/preview-light.png`）。
+
 ## [2.1.0] - 2026-12-31
 
 交互与面板重做：从「悬停出 antigravity 卡片」升级为「hover 浮起胶囊 + 点击开数据仪表面板」，并新增五类数据。

@@ -9,6 +9,10 @@
  *      向每个页面注入 inject.js，并每 1.5s 把当前会话指标推给状态条
  *
  * 用法：
+ *   node agent.mjs --mcp                  作为 WorkBuddy 用户级 MCP server 常驻（A 方案）：
+ *                                         stdio JSON-RPC 应答 + 同时运行守护逻辑；stdin 关闭即退出。
+ *                                         默认自动发现 CDP 端口（未显式 --port 时）；若客户端在跑却没有
+ *                                         CDP，会安排一次冷启动自重启（见「冷启动自重启」一节）
  *   node agent.mjs --daemon               常驻（默认）
  *   node agent.mjs --once                 只注入并推一次
  *   node agent.mjs --eval "<表达式>"       在客户端页面里执行表达式（调试用）
@@ -20,7 +24,7 @@ import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Collector, resolveWorkBuddyHome, VERSION } from './collector.mjs';
 
@@ -35,11 +39,16 @@ function arg(name, def) {
   if (i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--')) return argv[i + 1];
   return def;
 }
+const MCP = argv.includes('--mcp');
+const RELAUNCH_HELPER = argv.includes('--relaunch-helper');
+const PORT_ARG_EXPLICIT = argv.includes('--port');
 const PORT_ARG = arg('port', process.env.WBSB_CDP_PORT || 9340);
 // --port 0 / auto：不写死端口。同一台机器同时开多个 WorkBuddy 实例时，固定端口会被先启动的实例
 // 抢占；把 WORKBUDDY_REMOTE_DEBUGGING_PORT 设为 0 后每个实例各拿一个随机端口，守护扫描本机回环
 // 监听端口，用页面 accountSnapshot.uid 与各 profile 账本里的 user_id 匹配，精确锁定每个实例。
-const AUTO_PORT = String(PORT_ARG).toLowerCase() === 'auto' || String(PORT_ARG) === '0';
+// --mcp（A 方案）且未显式 --port 时默认 auto：MCP 进程由 WorkBuddy 拉起，它可能带 0（随机端口）
+// 也可能根本没带 env，固定端口没有意义。
+const AUTO_PORT = (MCP && !PORT_ARG_EXPLICIT) || String(PORT_ARG).toLowerCase() === 'auto' || String(PORT_ARG) === '0';
 let CDP_PORT = AUTO_PORT ? 0 : Number(PORT_ARG);
 const API_PORT = Number(arg('api-port', process.env.WBSB_API_PORT || 9341));
 const WB_HOME = resolveWorkBuddyHome(arg('wb-home', null));
@@ -49,7 +58,7 @@ const EVAL_EXPR = arg('eval', null);
 const SESSION_ARG = arg('session', null);
 const EXTRA_HOMES = arg('extra-homes', process.env.WB_STATBAR_EXTRA_HOMES || '');
 const VERBOSE = argv.includes('--verbose') || argv.includes('-v');
-const DAEMON = argv.includes('--daemon') || (!ONCE && !EVAL_EXPR && !STATS_ONLY);
+const DAEMON = !RELAUNCH_HELPER && (argv.includes('--daemon') || (!ONCE && !EVAL_EXPR && !STATS_ONLY));
 const PID_FILE = path.join(LOG_DIR, 'agent.pid');
 const PUSH_INTERVAL = 1500;
 
@@ -103,7 +112,9 @@ function computeStatsAny(sid, primary) {
 let logFd = null;
 function log(...args) {
   const line = `[${new Date().toISOString().slice(11, 19)}] ` + args.map(String).join(' ');
-  if (!ONCE) console.log(line);
+  // --mcp 模式下 stdout 是 JSON-RPC 通道，绝不能混入日志；改走 stderr（WorkBuddy 会收进它的日志）
+  if (MCP) { try { process.stderr.write(line + '\n'); } catch (e) { /* ignore */ } }
+  else if (!ONCE) console.log(line);
   try {
     fs.mkdirSync(LOG_DIR, { recursive: true });
     if (logFd === null) logFd = fs.openSync(LOG_FILE, 'a');
@@ -116,9 +127,10 @@ function log(...args) {
   } catch (e) { /* 日志失败不影响主流程 */ }
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let stopping = false;
 
 /* ------------------------------------------------------------- 单实例 */
-if (DAEMON) {
+if (DAEMON && !MCP) {
   // 用本机健康接口判重：Windows 上 process.kill(pid, 0) 在本环境偶发阻塞，不用它
   try {
     const h = await httpGetJson(API_PORT, '/health', 900);
@@ -127,18 +139,25 @@ if (DAEMON) {
       process.exit(0);
     }
   } catch (e) { /* 没有在跑的实例 */ }
+  writePidFile();
+  process.on('SIGINT', () => process.exit(0));
+  process.on('SIGTERM', () => process.exit(0));
+}
+
+let pidHookInstalled = false;
+function writePidFile() {
   try {
     fs.mkdirSync(LOG_DIR, { recursive: true });
     fs.writeFileSync(PID_FILE, String(process.pid));
-    const clean = () => {
-      try {
-        if (fs.readFileSync(PID_FILE, 'utf8').trim() === String(process.pid)) fs.unlinkSync(PID_FILE);
-      } catch (e) { /* ignore */ }
-    };
-    process.on('exit', clean);
+    if (!pidHookInstalled) {
+      pidHookInstalled = true;
+      process.on('exit', () => {
+        try {
+          if (fs.readFileSync(PID_FILE, 'utf8').trim() === String(process.pid)) fs.unlinkSync(PID_FILE);
+        } catch (e) { /* ignore */ }
+      });
+    }
   } catch (e) { /* ignore */ }
-  process.on('SIGINT', () => process.exit(0));
-  process.on('SIGTERM', () => process.exit(0));
 }
 
 /* ------------------------------------------------------------- HTTP */
@@ -153,6 +172,90 @@ function httpGetJson(port, pathname, timeout = 2500) {
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', reject);
   });
+}
+
+/* ------------------------------------------------------------- MCP stdio */
+// 最小 MCP server：按行分隔的 JSON-RPC 2.0（MCP stdio 传输规范）。
+// stdout 只允许出现 JSON-RPC；stdin 关闭（WorkBuddy 退出）即清理退出。
+const MCP_PROTOCOL_VERSION = '2024-11-05';
+const mcpState = { started: false, shuttingDown: false };
+
+function mcpSend(msg) {
+  try { process.stdout.write(JSON.stringify(msg) + '\n'); } catch (e) { /* 管道已断 */ }
+}
+function mcpHandleMessage(msg) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+  if (typeof msg.method !== 'string') return; // 客户端对服务端请求的响应：本服务不发起请求，忽略
+  const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== null && msg.id !== undefined;
+  if (!hasId) return; // 通知（notifications/initialized、notifications/cancelled…）无需应答
+  const id = msg.id;
+  if (msg.method === 'initialize') {
+    const asked = msg.params && typeof msg.params.protocolVersion === 'string' ? msg.params.protocolVersion : '';
+    mcpSend({
+      jsonrpc: '2.0', id,
+      result: {
+        protocolVersion: asked || MCP_PROTOCOL_VERSION,
+        capabilities: { tools: {} },
+        serverInfo: { name: 'wb-statbar', version: VERSION },
+      },
+    });
+    return;
+  }
+  if (msg.method === 'ping') { mcpSend({ jsonrpc: '2.0', id, result: {} }); return; }
+  if (msg.method === 'tools/list') { mcpSend({ jsonrpc: '2.0', id, result: { tools: [] } }); return; }
+  mcpSend({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: ' + msg.method } });
+}
+function mcpHandleLine(line) {
+  const s = String(line || '').trim();
+  if (!s) return;
+  let msg;
+  try { msg = JSON.parse(s); } catch (e) {
+    mcpSend({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    return;
+  }
+  if (Array.isArray(msg)) { for (const m of msg) mcpHandleMessage(m); return; }
+  mcpHandleMessage(msg);
+}
+function startMcpStdio() {
+  if (mcpState.started) return;
+  mcpState.started = true;
+  let buf = '';
+  try {
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        mcpHandleLine(line.replace(/\r$/, ''));
+      }
+      if (buf.length > 8 * 1024 * 1024) buf = ''; // 异常输入保护
+    });
+    process.stdin.on('end', () => { if (buf.trim()) { mcpHandleLine(buf); buf = ''; } mcpShutdown('stdin end'); });
+    process.stdin.on('close', () => mcpShutdown('stdin close'));
+    process.stdin.on('error', () => mcpShutdown('stdin error'));
+    process.stdin.resume();
+  } catch (e) {
+    log('MCP stdio 启动失败: ' + (e && e.message));
+  }
+}
+function mcpShutdown(why) {
+  if (mcpState.shuttingDown) return;
+  mcpState.shuttingDown = true;
+  stopping = true;
+  log(`MCP stdio 结束（${why}），退出`);
+  // 不用 process.exit(0)：先让 stdout 里已排队的 JSON-RPC 应答刷出去；主循环最迟 1s 内退出，
+  // 进程自然结束（exit code 0）。另设兜底定时器，避免主循环卡住时退不出去。
+  setTimeout(() => process.exit(0), 3000).unref();
+  try { if (apiServer.listening) apiServer.close(); } catch (e) { /* ignore */ }
+  try { if (apiRetryTimer) { clearInterval(apiRetryTimer); apiRetryTimer = null; } } catch (e) { /* ignore */ }
+  try {
+    for (const inst of daemonInstances || []) {
+      for (const [, c] of inst.conns) { try { c.cdp.close(); } catch (e) { /* ignore */ } }
+      inst.conns.clear();
+    }
+  } catch (e) { /* ignore */ }
 }
 
 /* ------------------------------------------------------------- CDP 客户端 */
@@ -378,8 +481,339 @@ function isContextDead(err) {
   return /Cannot find context|Execution context was destroyed|Inspected target navigated|Session closed|Target closed|not connected|ws closed|timeout/i.test(m);
 }
 
+/* ------------------------------------------------ A 方案：冷启动自重启 */
+// 背景：wb-statbar 由 WorkBuddy 作为用户级 MCP server 拉起（--mcp）。如果 WorkBuddy 启动时没带
+// WORKBUDDY_REMOTE_DEBUGGING_PORT（开机自启 / 双击启动），它自己不会开 CDP 调试端口，守护就无从
+// 注入。此时若确认客户端进程在跑但没有 CDP，安排一个脱离进程树的 helper：优雅退出 WorkBuddy →
+// 等它退出（必要时 TERM/KILL）→ `open -na <App> --env WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 重新打开。
+// 约束：状态文件落盘；冷却 + 每 10 分钟最多 2 次；连续失败熔断 30 分钟；WB_STATBAR_NO_RELAUNCH=1 禁用；
+//      WB_STATBAR_RELAUNCH_DRY=1 只记录不真正重启（helper 用）；全过程写 relaunch.log。
+const RELAUNCH_DISABLED = ['1', 'true', 'yes'].includes(String(process.env.WB_STATBAR_NO_RELAUNCH || '').toLowerCase());
+const RELAUNCH_DRY = ['1', 'true', 'yes'].includes(String(process.env.WB_STATBAR_RELAUNCH_DRY || '').toLowerCase());
+const RELAUNCH_GRACE_MS = Number(process.env.WB_STATBAR_RELAUNCH_GRACE_MS || 30000);
+const RELAUNCH_WINDOW_MS = 10 * 60 * 1000;
+const RELAUNCH_MAX_PER_WINDOW = 2;
+const RELAUNCH_MIN_GAP_MS = 60 * 1000;
+const RELAUNCH_MAX_FAILURES = 4;
+const RELAUNCH_CIRCUIT_MS = 30 * 60 * 1000;
+const RELAUNCH_STATE_FILE = path.resolve(arg('state-file', path.join(WB_HOME, 'wb-statbar', 'relaunch-state.json')));
+const RELAUNCH_LOG_FILE = path.join(path.dirname(RELAUNCH_STATE_FILE), 'relaunch.log');
+const RELAUNCH_ENV_ARG = 'WORKBUDDY_REMOTE_DEBUGGING_PORT=0';
+
+function relaunchLog(msg) {
+  const line = `[${new Date().toISOString().replace('T', ' ').slice(0, 19)}] ${msg}`;
+  try {
+    fs.mkdirSync(path.dirname(RELAUNCH_LOG_FILE), { recursive: true });
+    fs.appendFileSync(RELAUNCH_LOG_FILE, line + '\n');
+  } catch (e) { /* ignore */ }
+  log('relaunch: ' + msg);
+}
+const relaunchDefaultState = () => ({ attempts: [], failures: 0, circuitOpenUntil: 0, lastAttemptAt: 0, settledAttemptAt: 0, lastResult: null });
+function readRelaunchState() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(RELAUNCH_STATE_FILE, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('bad state');
+    const st = { ...relaunchDefaultState(), ...raw };
+    if (!Array.isArray(st.attempts)) st.attempts = [];
+    return st;
+  } catch (e) { return relaunchDefaultState(); }
+}
+function writeRelaunchState(st) {
+  try {
+    fs.mkdirSync(path.dirname(RELAUNCH_STATE_FILE), { recursive: true });
+    const tmp = RELAUNCH_STATE_FILE + '.tmp-' + process.pid;
+    fs.writeFileSync(tmp, JSON.stringify(st, null, 2));
+    fs.renameSync(tmp, RELAUNCH_STATE_FILE);
+  } catch (e) { log('写入自重启状态失败: ' + (e && e.message)); }
+}
+// 结算 helper 回报 + 熔断判定
+function reconcileRelaunchState(st, now) {
+  if (st.lastAttemptAt && st.lastAttemptAt > st.settledAttemptAt) {
+    const r = st.lastResult;
+    if (r && typeof r.at === 'number' && r.at >= st.lastAttemptAt - 1000) {
+      st.settledAttemptAt = st.lastAttemptAt;
+      st.failures = r.ok ? 0 : (st.failures || 0) + 1;
+    } else if (now - st.lastAttemptAt > 150000) {
+      st.settledAttemptAt = st.lastAttemptAt; // helper 没回报（崩溃/被杀），按失败计
+      st.failures = (st.failures || 0) + 1;
+    }
+  }
+  if (st.failures >= RELAUNCH_MAX_FAILURES && !st.circuitOpenUntil) {
+    st.circuitOpenUntil = now + RELAUNCH_CIRCUIT_MS;
+    relaunchLog(`连续失败 ${st.failures} 次，熔断 ${Math.round(RELAUNCH_CIRCUIT_MS / 60000)} 分钟`);
+  }
+  if (st.circuitOpenUntil && now >= st.circuitOpenUntil) { st.circuitOpenUntil = 0; st.failures = 0; }
+  return st;
+}
+function relaunchDecision(st, now) {
+  reconcileRelaunchState(st, now);
+  st.attempts = st.attempts.filter((t) => typeof t === 'number' && now - t < RELAUNCH_WINDOW_MS);
+  if (st.circuitOpenUntil && now < st.circuitOpenUntil) return { ok: false, reason: '熔断中（至 ' + new Date(st.circuitOpenUntil).toISOString() + '）' };
+  if (st.attempts.length >= RELAUNCH_MAX_PER_WINDOW) return { ok: false, reason: '10 分钟内已达上限 ' + RELAUNCH_MAX_PER_WINDOW + ' 次' };
+  if (st.lastAttemptAt && now - st.lastAttemptAt < RELAUNCH_MIN_GAP_MS) return { ok: false, reason: '冷却中' };
+  return { ok: true, reason: 'ok' };
+}
+
+function escapeRegExp(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+// 候选客户端 .app / .exe：-ai 数据目录优先 WorkBuddy AI.app，其余优先 WorkBuddy.app
+function appCandidates() {
+  const list = [];
+  const ai = /-ai$/i.test(path.basename(WB_HOME));
+  if (process.platform === 'win32') {
+    const la = process.env.LOCALAPPDATA || '';
+    const pf = process.env.ProgramFiles || '';
+    const ws = (la ? [path.join(la, 'Programs', 'WorkBuddy AI', 'WorkBuddy AI.exe'), path.join(la, 'Programs', 'WorkBuddy', 'WorkBuddy.exe')] : []);
+    const pfws = (pf ? [path.join(pf, 'WorkBuddy AI', 'WorkBuddy AI.exe'), path.join(pf, 'WorkBuddy', 'WorkBuddy.exe')] : []);
+    const all = [...(ai ? [...ws, ...pfws] : [...ws.reverse(), ...pfws.reverse()])];
+    for (const p of all) if (p && !list.some((x) => x.toLowerCase() === p.toLowerCase())) list.push(p);
+    return list;
+  }
+  const bases = ai ? ['WorkBuddy AI.app', 'WorkBuddy.app'] : ['WorkBuddy.app', 'WorkBuddy AI.app'];
+  for (const b of bases) for (const dir of ['/Applications', path.join(os.homedir(), 'Applications')]) {
+    const p = path.join(dir, b);
+    if (!list.includes(p)) list.push(p);
+  }
+  try {
+    for (const d of fs.readdirSync('/Applications')) {
+      if (/^WorkBuddy.*\.app$/i.test(d)) { const p = path.join('/Applications', d); if (!list.includes(p)) list.push(p); }
+    }
+  } catch (e) { /* ignore */ }
+  return list;
+}
+function macBundleId(appPath) {
+  try {
+    return execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', path.join(appPath, 'Contents', 'Info.plist')], { encoding: 'utf8', timeout: 2000 }).trim();
+  } catch (e) { return ''; }
+}
+function macPidsByBundle(bundleId) {
+  if (!bundleId) return [];
+  try {
+    const script = 'ObjC.import("AppKit"); function run(argv){ var a=$.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]); var out=[]; for (var i=0;i<a.count;i++) out.push(a.objectAtIndex(i).processIdentifier); return out.join(","); }';
+    const out = execFileSync('osascript', ['-l', 'JavaScript', '-e', script, bundleId], { encoding: 'utf8', timeout: 4000 }).trim();
+    return out ? out.split(',').map(Number).filter((n) => n > 0) : [];
+  } catch (e) { return []; }
+}
+function pgrepPids(pat) {
+  try {
+    return execFileSync('pgrep', ['-f', pat], { encoding: 'utf8', timeout: 3000 }).trim().split(/\s+/).map(Number).filter((n) => n > 0);
+  } catch (e) { return []; }
+}
+function winTasklistPids(imageName) {
+  try {
+    const out = execFileSync('tasklist', ['/FI', `IMAGENAME eq ${imageName}`, '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 4000 });
+    return out.split(/\r?\n/).map((l) => l.match(/^(.+?)\s+(\d+)\s+/)).filter((m) => m && m[1].trim().toLowerCase() === imageName.toLowerCase()).map((m) => Number(m[2]));
+  } catch (e) { return []; }
+}
+// 当前机器上目标 WorkBuddy 客户端是否在跑 / 安装在哪。running=false 时 appPath 仍返回最可能的安装路径。
+function detectClient() {
+  if (process.platform === 'win32') {
+    const exes = appCandidates();
+    for (const exe of exes) {
+      const pids = winTasklistPids(path.basename(exe));
+      if (pids.length) return { running: true, appPath: exe, bundleId: '', pids };
+    }
+    return { running: false, appPath: exes.find((p) => fs.existsSync(p)) || exes[0] || '', bundleId: '', pids: [] };
+  }
+  const cands = appCandidates().filter((p) => fs.existsSync(p));
+  for (const appPath of cands) {
+    const bundleId = macBundleId(appPath);
+    let pids = macPidsByBundle(bundleId);
+    // 兜底：bundle 查不到时，看是否有该 .app 路径下的任何进程（helper 等）
+    if (!pids.length) pids = pgrepPids(escapeRegExp(appPath) + '/');
+    if (pids.length) return { running: true, appPath, bundleId, pids };
+  }
+  const appPath = cands[0] || '/Applications/WorkBuddy.app';
+  return { running: false, appPath, bundleId: cands.length ? macBundleId(appPath) : '', pids: [] };
+}
+
+// 主循环里的观察器：仅在 --mcp（且默认 auto 发现端口）时生效。
+let lastWatchAt = 0;
+let noCdpSince = 0;
+let relaunchNoteAt = 0;
+let lastAutoScanFound = 0;
+let lastAutoScanAt = 0;
+async function relaunchWatch(instances) {
+  if (!MCP || !AUTO_PORT || RELAUNCH_DISABLED) return;
+  const now = Date.now();
+  if (now - lastWatchAt < 5000) return;
+  lastWatchAt = now;
+  if (instances.some((i) => i.port)) { noCdpSince = 0; return; }
+  let found = lastAutoScanFound;
+  if (Date.now() - lastAutoScanAt > 10000) {
+    try { found = (await scanWorkBuddyPorts()).length; lastAutoScanFound = found; lastAutoScanAt = Date.now(); } catch (e) { found = 0; }
+  }
+  if (found > 0) { noCdpSince = 0; return; } // 有 CDP 只是还没匹配到账号 uid，不重启
+  const client = detectClient();
+  if (!client.running) { noCdpSince = 0; return; }
+  if (!noCdpSince) {
+    noCdpSince = now;
+    relaunchLog(`检测到 ${path.basename(client.appPath || 'WorkBuddy')} 在运行但没有调试端口，观察 ${Math.round(RELAUNCH_GRACE_MS / 1000)}s 后视情况自重启`);
+    return;
+  }
+  if (now - noCdpSince < RELAUNCH_GRACE_MS) return;
+  const st = readRelaunchState();
+  const d = relaunchDecision(st, now);
+  if (!d.ok) {
+    writeRelaunchState(st);
+    if (now - relaunchNoteAt > 60000) { relaunchNoteAt = now; relaunchLog('暂不自重启：' + d.reason); }
+    return;
+  }
+  st.attempts.push(now);
+  st.lastAttemptAt = now;
+  st.lastResult = null;
+  writeRelaunchState(st);
+  relaunchLog(`安排第 ${st.attempts.length} 次冷启动自重启（10 分钟内）：${client.appPath || '?'} 在运行但没有 CDP`);
+  spawnRelaunchHelper();
+  noCdpSince = 0; // 重启完成后重新观察
+}
+function spawnRelaunchHelper() {
+  if (RELAUNCH_DRY) { relaunchLog('干跑：跳过派生 helper'); return; }
+  try {
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    delete env.NODE_OPTIONS;
+    const child = spawn(process.execPath, [
+      '--disable-warning=ExperimentalWarning',
+      fileURLToPath(import.meta.url),
+      '--relaunch-helper', '--wb-home', WB_HOME, '--state-file', RELAUNCH_STATE_FILE,
+    ], { detached: true, stdio: 'ignore', windowsHide: true, env });
+    child.unref();
+    relaunchLog(`helper 已派生 pid=${child.pid}`);
+  } catch (e) {
+    relaunchLog('helper 派生失败: ' + (e && e.message));
+  }
+}
+
+async function waitGone(probe, ms) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { if (!probe()) return true; await sleep(500); }
+  return !probe();
+}
+function helperRecord(st, ok, detail) {
+  st.lastResult = { at: Date.now(), ok, detail: String(detail || '') };
+  st.helperPid = process.pid;
+  writeRelaunchState(st);
+}
+async function helperWaitCdp(seconds = 60) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < seconds * 1000) {
+    await sleep(1000);
+    try { if ((await scanWorkBuddyPorts()).length > 0) return Math.round((Date.now() - t0) / 1000); } catch (e) { /* ignore */ }
+  }
+  return -1;
+}
+async function runRelaunchHelper() {
+  const st = readRelaunchState();
+  relaunchLog(`helper 启动 pid=${process.pid} platform=${process.platform} wbHome=${WB_HOME} dry=${RELAUNCH_DRY ? 1 : 0}`);
+  await sleep(1500); // 先让派生方完成本轮事件循环
+  if (process.platform === 'darwin') return helperMac(st);
+  if (process.platform === 'win32') return helperWin(st);
+  helperRecord(st, false, 'unsupported-platform');
+}
+
+async function helperMac(st) {
+  const client = detectClient();
+  const appPath = client.appPath;
+  if (!appPath || !fs.existsSync(appPath)) {
+    relaunchLog(`找不到 WorkBuddy.app（${appPath}），放弃`);
+    helperRecord(st, false, 'app-not-found');
+    return;
+  }
+  const bundleId = client.bundleId || macBundleId(appPath);
+  const running = () => (bundleId ? macPidsByBundle(bundleId).length > 0 : false) || pgrepPids(escapeRegExp(appPath) + '/').length > 0;
+  relaunchLog(`目标 ${appPath}（bundle=${bundleId || '?'}）running=${running()}`);
+  if (RELAUNCH_DRY) {
+    relaunchLog(`干跑：将执行 osascript quit ${bundleId || path.basename(appPath, '.app')} → 等退出 → open -na ${appPath} --env ${RELAUNCH_ENV_ARG}`);
+    helperRecord(st, true, 'dry-run');
+    return;
+  }
+  if (running()) {
+    // 1) 优雅退出（Apple Event）
+    try {
+      const expr = bundleId ? `tell application id "${bundleId}" to quit` : `tell application "${path.basename(appPath, '.app')}" to quit`;
+      execFileSync('osascript', ['-e', expr], { encoding: 'utf8', timeout: 10000 });
+      relaunchLog('已发送优雅退出（osascript quit）');
+    } catch (e) { relaunchLog('osascript quit 失败/超时: ' + String((e && (e.stderr || e.message)) || e).slice(0, 160)); }
+    let gone = await waitGone(running, 15000);
+    if (!gone) {
+      // 2) 优雅退出没生效：按 JXA 拿到的主进程 pid 发 SIGTERM，再不行 SIGKILL（只针对该 bundle）
+      const pids = bundleId ? macPidsByBundle(bundleId) : [];
+      for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch (e) { /* ignore */ } }
+      relaunchLog(`优雅退出超时，已发送 SIGTERM → pids=${pids.join(',') || '?'}`);
+      gone = await waitGone(running, 4000);
+      if (!gone) {
+        const pids2 = bundleId ? macPidsByBundle(bundleId) : [];
+        for (const pid of pids2) { try { process.kill(pid, 'SIGKILL'); } catch (e) { /* ignore */ } }
+        relaunchLog(`SIGTERM 后仍在运行，已发送 SIGKILL → pids=${pids2.join(',') || '?'}`);
+        gone = await waitGone(running, 3000);
+      }
+    }
+    if (!gone) { relaunchLog('旧客户端未能退出，放弃本次自重启'); helperRecord(st, false, 'quit-timeout'); return; }
+  }
+  // 3) 带 env 重新打开：--env 让 WorkBuddy 拿到 WORKBUDDY_REMOTE_DEBUGGING_PORT=0（随机调试端口，守护自动发现）
+  try {
+    const out = execFileSync('open', ['-na', appPath, '--env', RELAUNCH_ENV_ARG], { encoding: 'utf8', timeout: 15000 });
+    relaunchLog(`已重新打开 ${appPath}${out && out.trim() ? '：' + out.trim() : ''}`);
+  } catch (e) {
+    relaunchLog(`open -na --env 失败: ${String((e && (e.stderr || e.message)) || e).slice(0, 200)}`);
+    helperRecord(st, false, 'open-failed');
+    return;
+  }
+  // 4) 等待新客户端的 CDP 就绪
+  const secs = await helperWaitCdp(60);
+  if (secs >= 0) { relaunchLog(`新客户端调试端口已就绪（${secs}s）`); helperRecord(st, true, 'cdp-ready'); }
+  else { relaunchLog('重新打开后 60s 内未发现调试端口'); helperRecord(st, false, 'cdp-timeout'); }
+}
+
+// Windows 分支：逻辑与 macOS 对齐（taskkill 优雅关闭 → 等待 → 强杀兜底 → PowerShell 带 env 启动）。
+// 本机为 macOS，此分支未实测；路径/引号均按 PowerShell 单引号规则转义。
+async function helperWin(st) {
+  const client = detectClient();
+  const exe = client.appPath;
+  if (!exe) { relaunchLog('找不到 WorkBuddy.exe，放弃'); helperRecord(st, false, 'app-not-found'); return; }
+  const image = path.basename(exe);
+  relaunchLog(`目标 ${exe}（${image}）running=${client.running}`);
+  if (RELAUNCH_DRY) {
+    relaunchLog(`干跑：将执行 taskkill /IM ${image} → 等退出 → PowerShell 带 env 启动 ${exe}`);
+    helperRecord(st, true, 'dry-run');
+    return;
+  }
+  if (winTasklistPids(image).length) {
+    try { execFileSync('taskkill', ['/IM', image], { windowsHide: true, timeout: 10000 }); } catch (e) { /* 可能已退出 */ }
+    let gone = await waitGone(() => winTasklistPids(image).length > 0, 12000);
+    if (!gone) {
+      try { execFileSync('taskkill', ['/IM', image, '/T', '/F'], { windowsHide: true, timeout: 10000 }); } catch (e) { /* ignore */ }
+      gone = await waitGone(() => winTasklistPids(image).length > 0, 4000);
+    }
+    if (!gone) { relaunchLog('旧客户端未能退出，放弃本次自重启'); helperRecord(st, false, 'quit-timeout'); return; }
+  }
+  const q = (s) => String(s).replaceAll("'", "''");
+  const script = `$env:WORKBUDDY_REMOTE_DEBUGGING_PORT='0'; Start-Process -FilePath '${q(exe)}'`;
+  try {
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 20000 });
+    relaunchLog(`已通过 PowerShell 带 env 重新打开 ${exe}`);
+  } catch (e) {
+    relaunchLog('PowerShell 重新打开失败: ' + String((e && e.message) || e).slice(0, 200));
+    helperRecord(st, false, 'open-failed');
+    return;
+  }
+  const secs = await helperWaitCdp(60);
+  if (secs >= 0) { relaunchLog(`新客户端调试端口已就绪（${secs}s）`); helperRecord(st, true, 'cdp-ready'); }
+  else { relaunchLog('重新打开后 60s 内未发现调试端口'); helperRecord(st, false, 'cdp-timeout'); }
+}
+
 /* ------------------------------------------------------------- 统计 HTTP */
 let daemonInstances = null;
+let apiOwned = false;
+let apiRetryTimer = null;
+function scheduleApiRetry() {
+  if (apiRetryTimer) return;
+  apiRetryTimer = setInterval(() => {
+    if (apiOwned || mcpState.shuttingDown || stopping) return;
+    try { apiServer.close(); } catch (e) { /* ignore */ }
+    try { apiServer.listen(API_PORT, '127.0.0.1'); } catch (e) { /* listen 错误走 error 事件 */ }
+  }, 15000);
+}
 const apiServer = http.createServer((req, res) => {
   try {
     const u = new URL(req.url, 'http://127.0.0.1');
@@ -473,6 +907,15 @@ function makeDaemonInstances() {
 }
 
 async function main() {
+  if (RELAUNCH_HELPER) {
+    await runRelaunchHelper();
+    return;
+  }
+  if (MCP) {
+    startMcpStdio(); // 先挂上 stdio JSON-RPC：守护初始化期间 WorkBuddy 发来的 initialize 也能立刻应答
+    await sleep(50); // 让首帧 initialize 先被处理，再做后面的同步初始化（读 profile 账本等）
+  }
+
   if (STATS_ONLY) {
     const id = SESSION_ARG || collector.getActiveSessionId();
     console.log(JSON.stringify(computeStatsAny(id, collector), null, 2));
@@ -521,33 +964,49 @@ async function main() {
   }
 
   /* ------------------------------------------------------ 守护模式 */
-  let apiStarted = false;
+  apiServer.on('listening', () => {
+    apiOwned = true;
+    log(`统计接口就绪 http://127.0.0.1:${API_PORT}/health`);
+    if (MCP) writePidFile(); // MCP 进程只有真正拿到统计接口才算守护实例（卸载时按 pid 文件停它）
+  });
   apiServer.on('error', (e) => {
     log('统计接口监听失败: ' + e.message);
-    // 端口被占说明已有实例在跑（开机任务与启动脚本同时拉起时会撞上），直接让位退出
-    if (e && e.code === 'EADDRINUSE') process.exit(0);
+    if (e && e.code === 'EADDRINUSE') {
+      // 非 MCP：端口被占说明已有实例在跑，直接让位退出
+      if (!MCP) process.exit(0);
+      // A 方案：本进程是 WorkBuddy 拉起的 MCP server，不能因端口被占退出。
+      // 降级为纯 MCP（仍正常应答 stdio），并每 15s 重试监听；原实例退出后自动接管守护。
+      apiOwned = false;
+      log(`统计接口 ${API_PORT} 被其它 wb-statbar 实例占用，本进程降级为纯 MCP server，稍后重试接管`);
+      scheduleApiRetry();
+    }
   });
-  apiServer.listen(API_PORT, '127.0.0.1', () => {
-    apiStarted = true;
-    log(`统计接口就绪 http://127.0.0.1:${API_PORT}/health`);
-  });
+  try { apiServer.listen(API_PORT, '127.0.0.1'); } catch (e) { log('统计接口 listen 异常: ' + (e && e.message)); }
 
   const instances = makeDaemonInstances();
   daemonInstances = instances;
   const profileList = instances.map((i) => i.label).join(' | ');
   if (AUTO_PORT) {
-    log(`守护启动 pid=${process.pid} version=${VERSION} wbHome=${WB_HOME} 自动发现各 profile 调试端口（扫描回环端口 + 页面账号 uid 匹配），profiles=${instances.length}（${profileList}）`);
+    log(`${MCP ? 'MCP 守护' : '守护'}启动 pid=${process.pid} version=${VERSION} wbHome=${WB_HOME} 自动发现各 profile 调试端口（扫描回环端口 + 页面账号 uid 匹配），profiles=${instances.length}（${profileList}）`);
     log(`等待 profile 启动（${instances.map((i) => `${i.label} uid=${[...i.uids].map((u) => String(u).slice(0, 8)).join(',') || '?'}`).join(' ; ')}）…`);
+  } else if (MCP) {
+    // MCP 模式不能阻塞在等待端口上（stdio 必须随时可用），交给主循环轮询
+    log(`MCP 守护启动 pid=${process.pid} version=${VERSION} wbHome=${WB_HOME} 固定调试端口 ${CDP_PORT}`);
   } else {
     log(`守护启动 pid=${process.pid} version=${VERSION} wbHome=${WB_HOME} 等待调试端口 ${CDP_PORT} …`);
     await waitForPort(Infinity);
     log(`调试端口 ${CDP_PORT} 已就绪，开始接管页面`);
   }
 
-  let stopping = false;
   const stop = () => { stopping = true; };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
+  if (MCP) {
+    // WorkBuddy 退出时先关 stdin（mcpShutdown → exit(0)）；被直接终止时走信号
+    process.on('SIGINT', () => mcpShutdown('SIGINT'));
+    process.on('SIGTERM', () => mcpShutdown('SIGTERM'));
+  } else {
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+  }
 
   const closeConns = (inst) => {
     for (const [id, c] of inst.conns) { try { c.cdp.close(); } catch (e2) { /* ignore */ } inst.conns.delete(id); }
@@ -558,6 +1017,13 @@ async function main() {
   let lastScanAt = 0;
 
   while (!stopping) {
+    // 0) --mcp 降级态：统计接口被另一个 wb-statbar 实例占用。不重复注入页面，只保持 MCP 应答；
+    //    scheduleApiRetry 会定期重试接管，接管成功后 apiOwned=true 自动恢复完整守护。
+    if (MCP && !apiOwned) {
+      await sleep(1000);
+      continue;
+    }
+
     // 1) 自动发现模式：扫描本机 WorkBuddy CDP 端口，用页面 accountSnapshot.uid 匹配各 profile 的账号 uid
     if (AUTO_PORT) {
       const anyMissing = instances.some((i) => !i.port || i.conns.size === 0);
@@ -566,6 +1032,8 @@ async function main() {
         lastScanAt = Date.now();
         let found = [];
         try { found = await scanWorkBuddyPorts(); } catch (e) { found = []; }
+        lastAutoScanFound = found.length;
+        lastAutoScanAt = Date.now();
         // 还没匹配到端口的 profile：刷新一次账本里的 uid（可能在应用里刚切换过账号）
         for (const inst of instances) {
           if (inst.port) continue;
@@ -657,6 +1125,10 @@ async function main() {
         }
       }
     }
+
+    // 5) A 方案：客户端在跑但没有 CDP 时，按冷却/限流/熔断策略安排一次冷启动自重启
+    await relaunchWatch(instances);
+
     await sleep(AUTO_PORT ? 700 : 500);
   }
 

@@ -1,49 +1,77 @@
 # wb-statbar
 
-> A native-style compact capsule for the WorkBuddy composer toolbar: **session tokens · session credits · speed**, with a click-to-open data-instrument details panel.  
-> Everything is read-only from local files. No network, no upload, no patching of the app bundle.
+> A native-style compact capsule for the WorkBuddy composer toolbar: **session tokens · session credits · speed**. Hover to lift it, click to open the data-instrument panel (统计 / 概览 tabs).  
+> Everything is read-only from local files — no network, no upload, no patching of the app bundle. Since v3.0 the daemon runs as a **WorkBuddy user-level MCP server** and lives exactly as long as the client; no launchd / scheduled task any more.
 
-![Live on WorkBuddy](assets/live-workbuddy-bar.png?v=3)
+![Live on WorkBuddy](assets/live-workbuddy-bar.png?v=4)
 
-> Since v2.0 the capsule sits to the left of the native context-usage ring in the toolbar (32 px tall, same theme variables), showing only tokens / credits / speed — numbers first, a small ring icon on the right hugging the native ring (antigravity style). Since v2.1, hovering only lifts the capsule and a **click** opens a Data-Instrument panel above the composer (sections: 上下文 / 吞吐与缓存 / 会话统计 / 子代理 / 每轮明细).
+> Since v2.0 the capsule sits inside the toolbar (32 px tall, right next to the native context-usage ring, numbers first and a small ring-arrow icon after speed). **v3.0** rebuilds the panel as a two-tab data instrument (统计 / 概览) and makes the daemon coexist with WorkBuddy via MCP — nothing to babysit after installation.
 
-[中文](README.md) | **English** · [MIT](LICENSE) · Verified on WorkBuddy Desktop 5.12.3 (Windows + macOS)
+[中文](README.md) | **English** · [MIT](LICENSE) · Verified on WorkBuddy Desktop 5.13.2 (Windows + macOS)
 
 A real reading looks like this:
 
 ```
-8.4M tok   8.29 积分   54.0 tok/s ◯
+18.3M tok   30.35 积分   82.7 tok/s ◯
 ```
 
 > Unofficial third-party tool. Not affiliated with Tencent, WorkBuddy or CodeBuddy.
 
+## Why
+
+WorkBuddy's built-in context indicator only shows the current window share — no session total tokens / credits, no speed, no cache hit rate. Session traces hide behind a right-click menu, and third-party tools either ship no screenshots or patch `app.asar`. wb-statbar does one thing: puts session usage into the composer toolbar so that at rest it shows three minimal readings, and a click reveals every metric.
+
+- **Local & read-only**: session JSONL + `workbuddy.db` + `artifact-index`; never touches the network
+- **No patching**: leverages the native `WORKBUDDY_REMOTE_DEBUGGING_PORT` env switch to open a loopback CDP port, injects a renderer script via CDP
+- **Zero third-party deps**: Node.js built-ins only; collector + daemon + injected script + installer = 4 source files
+- **Coexists with WorkBuddy (v3.0)**: registered as a user-level MCP server; WorkBuddy spawns it on launch and it exits with the client
+- **Native look**: anchored left of `.cr-context-usage-tooltip-trigger`, 32 px tall, theme-green speed with a 16×16 ring-arrow icon; hover/active turns it into a C-pill (999 px radius, white glass, soft shadow); light/dark aware
+
+## Screenshots
+
+| Live on WorkBuddy (dark) | Preview · dark |
+|---|---|
+| ![live](assets/live-workbuddy-bar.png?v=4) | ![preview dark](assets/preview-dark.png?v=4) |
+
+Preview · light:
+
+![preview light](assets/preview-light.png?v=4)
+
 ## Metrics
 
-The toolbar capsule only shows three items (value first, small ring icon last); everything else lives in the click panel:
+The capsule keeps three readings (value first, ring icon last); everything else lives in the click panel, which is split into **统计 (stats)** and **概览 (overview)** with no duplicated data:
 
 | Shown | Where | Meaning | Source |
 |---|---|---|---|
-| `53.2M tok` | capsule | **Session total tokens** = deduplicated input snapshot per request + Σ output, **including sub-agents**. Multiple model steps in one request share a growing context snapshot; only the final snapshot is counted once (input includes cache hits), avoiding ~10x overcounting | main JSONL + `<sessionId>/subagents/agent-*.jsonl` |
-| `207.36 积分` | capsule | **Session credits** = sum of `session_usage.credit_json` per request **+ `rawUsage.credit` from the session's sub-agent JSONL files**. Credits stream in while a turn is running; the number keeps rising until settled | `~/.workbuddy/workbuddy.db` (read-only) + sub-agent JSONL |
-| `xx.x tok/s` | capsule (green) | **Session average output speed** = output tokens of settled steps ÷ summed generation time of those steps. Each step's time runs from the end of the previous tool result / user message to the step's last record; tool execution and waits are excluded. Not an instant sliding window | same JSONL, `rawUsage.completion_tokens` + timestamps |
-| `N 轮 · M 步` | click panel · 会话统计 | **Rounds** = number of user messages in the session (including the in-flight turn); **steps** = model-call steps, deduplicated by `(conversationRequestId, stepSeq)` (includes the in-flight step) | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
-| `缓存 97.5%` | click panel | **Prompt cache hit rate** = request-deduplicated Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens` (main session + sub-agents combined), floored to one decimal | main + sub-agent JSONL |
-| `上下文 62.2%` | click panel · top meter | Context usage = `contextTokens ÷ contextSize` from the `context-usage` record; the segmented meter is colored by the client's `usageByCategory` (Messages / MCP / System tools / system prompt / skills) | `context-usage` records in the session JSONL |
-| model / peak / latest speed / fresh input | click panel · 会话统计 | Actual model name, `tpsPeak`, `tpsLatest`, `prompt_cache_miss_tokens` of the latest step; model distribution (steps per `providerData.model`) when more than one model | session JSONL |
-| tool calls / reasoning tokens | click panel · 会话统计 | **Tool calls** = count of `function_call` records in the main session; **tool time** = Σ (`function_call_result` − `function_call`) paired by `callId` (parallel calls add up, may exceed wall-clock); **reasoning tokens** = Σ `rawUsage.completion_tokens_details.reasoning_tokens` deduplicated per step | main JSONL |
-| per-round details | click panel · 每轮明细 | Last 5 rounds split by user messages: steps / tokens / credits per round (tokens use the per-round request-deduplicated rule) | main JSONL |
-| sub-agent details | click panel · 子代理 | One row per sub-agent: `subagent_name` + task `description` (from the main session `Agent` / `task` call arguments) · tokens · steps · credits · cache rate; summary above includes sub-agents / main / combined total | main JSONL + each sub-agent `subagents/*.jsonl` |
+| `18.3M tok` | capsule | **Session tokens** = request-deduplicated input snapshot + Σ output, **including sub-agents**. Multiple model steps in a request share a growing context snapshot; only the final snapshot counts once (input includes cache hits), avoiding ~10× overcounting | main JSONL + `<sessionId>/subagents/agent-*.jsonl` |
+| `30.35 积分` | capsule | **Session credits** = Σ `session_usage.credit_json` per request **+ `rawUsage.credit` from the session's sub-agent JSONL files**; credits stream in while a turn is running | `~/.workbuddy/workbuddy.db` (read-only) + sub-agent JSONL |
+| `xx.x tok/s` | capsule (green) | **Session average output speed** = output tokens of settled steps ÷ summed generation time of those steps (tool execution and waits excluded) | `rawUsage.completion_tokens` + timestamps |
+| context `xx.x% used` | stats · top meter | `contextTokens ÷ contextSize` from the `context-usage` record; the segmented meter is colored by `usageByCategory` (Messages / MCP / 系统工具 / 系统提示词 / 技能预设 / Free space) | `context-usage` records |
+| throughput & cache | stats · dual chart | Last 14 settled steps: speed (tok/s) and cache hit rate (%) lines + avg / peak / latest | session JSONL |
+| rounds / steps | stats · 会话统计 | **Rounds** = user messages (incl. in-flight); **steps** = model calls deduplicated by `(conversationRequestId, stepSeq)` | session JSONL |
+| total tokens / total credits | stats · 会话统计 | Same as the capsule; when sub-agents exist the labels read 「总 token（含子代理）」「总积分（含子代理）」 | same |
+| cache hit | stats · 会话统计 | Request-deduplicated Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens` (main + sub-agents), floored to one decimal (99.96% → 99.9%) | main + sub-agent JSONL |
+| model / reasoning tokens / tool calls | stats · 会话统计 | Actual model (plus model distribution when >1); **reasoning tokens** = Σ `completion_tokens_details.reasoning_tokens` per step; **tool calls** = `function_call` count; **tool time** = Σ paired (`function_call` → `function_call_result`, by `callId`) | main JSONL |
+| sub-agents | stats · 子代理 | Only when sub-agents exist: summary (tokens / credits / steps / cache) + 「主会话」 split + one row per sub-agent (`subagent_name`, task `description`, steps, tokens, credits, cache rate) | main JSONL + `subagents/*.jsonl` |
+| per-round details | stats · 每轮明细 | Last 5 rounds split by user message: steps / tokens / credits per round | main JSONL |
+| task progress | overview · 任务进度 | Session task list rebuilt from `TaskCreate` / `TaskUpdate` (subject + status): done / total · percent + progress bar; list shows 10 by default, expandable | main JSONL |
+| tool-call distribution | overview · 工具调用分布 | Top 8 tool names by call count (chips); total count & time stay on the stats tab | main JSONL |
+| file changes | overview · 文件变更 | Per-path deduplicated file operations (`acp-terminal-state.turnFileChanges`, last op wins): added / modified / deleted counts + A/M/D rows; 6 shown by default, expandable (detail cap 60; counts stay complete) | main JSONL |
+| artifacts | overview · 产物 | Session artifact index: name, content type, size; 6 shown by default, expandable (detail cap 30) | `<home>/artifact-index/<sessionId>.json` (mtime+size cached) |
 
 Details:
 
-- **Interaction (v2.1)**: hovering the capsule only lifts it (1 px border + light fill + brighter values); a **click** opens / closes the panel (click outside or press ESC to close). The panel is anchored above the composer card (never covering the input), right-aligned to the capsule's right edge, and does not follow the mouse; live data keeps refreshing while open. Light / dark theme aware.
-- **Panel (Scheme B · Data-Instrument)**: 382 px wide, 8 px radius, solid surface, two-column key-value grid; all sections in Chinese: **上下文** (percent + segmented meter + Messages / MCP / 系统工具 / 系统提示词 / 技能预设 / Free space), **吞吐与缓存** (last 14 steps dual-line chart + avg / peak / latest), **会话统计** (rounds/steps, model, total tokens, credits, cache hit, reasoning tokens, tool calls, model/time), **子代理** (only when sub-agents exist: summary + per-sub-agent rows), **每轮明细** (last 5 rounds).
-- In the capsule, tokens / credits use secondary size and color while speed is highlighted in the theme green with a 16×16 ring-arrow icon after it; the icon is fully opaque while the session is `working` and dim otherwise. Data older than 12 s dims; the new-task/home page (`.wb-home-route`), empty sessions (0 rounds / 0 steps) or a disconnected daemon hide the bar, so a fresh conversation never inherits the previous session's numbers.
-- Rounds / steps / tok/s count the main session only (matching the client's own bottom-left readout); tokens / credits / cache hit rate include the session's sub-agents (`<projects>/<cwd>/<sessionId>/subagents/*.jsonl`), and the click panel shows the main / sub-agent split plus per-sub-agent details.
+- **Interaction (v3.0)**: hover lifts the capsule into a C-pill; **click** opens / closes the panel (click outside or ESC also closes). The panel is anchored directly above the capsule, right-aligned to its right edge, and does not follow the mouse; data refreshes every 1.5 s while open. Narrow layouts degrade the capsule step by step (speed only → icon only → hidden) so it never crowds toolbar buttons.
+- **Panel (440 px, 统计 / 概览 tabs)**: both tabs share the same width and the same height (the larger of the two tabs' default-collapsed content, capped to available space); the bottom edge sits 8 px above the capsule, so switching tabs never jumps width / height / position. It stays below the window title bar and its `-webkit-app-region: drag` area; the tab header is sticky while the content scrolls. Every section title carries a small line icon.
+  - **统计**: context breakdown · throughput & cache chart · session stats · sub-agents (when present) · per-round details.
+  - **概览**: task progress · tool-call distribution · file changes · artifacts (a card renders only when it has data).
+- **Long lists**: tasks / files / artifacts are collapsed by default; click 「展开其余 N 个…」 to show everything (button becomes 「收起」). Expanding never grows the panel — extra rows scroll inside it; switching tabs or closing resets the expansion.
+- Tokens / credits in the capsule use secondary size & color; speed is theme-green with a ring-arrow icon that turns opaque while the session is `working`. Data older than 12 s dims; the home / new-task view (`.wb-home-route`), empty sessions (0 rounds / 0 steps) or a disconnected daemon hide the bar entirely.
+- Rounds / steps / tok/s count the main session only (matching the client's own readout); tokens / credits / cache hit rate include the session's sub-agents.
 
 ## Install
 
-Prerequisites: Windows 10/11 or macOS + WorkBuddy Desktop (verified 5.12.3). Node ≥ 22.5 (for `node:sqlite`); the Node 22 runtime bundled with WorkBuddy works out of the box.
+Requirements: Windows 10/11 or macOS + WorkBuddy Desktop (verified 5.13.2); Node ≥ 22.5 (`node:sqlite`). WorkBuddy's bundled Node 22 also works.
 
 ```bash
 git clone https://github.com/Utada1015/wb-statbar.git
@@ -51,9 +79,26 @@ cd wb-statbar
 node setup.mjs
 ```
 
+Then **fully quit WorkBuddy (including its tray / menu-bar icon) and reopen it** — the daemon is spawned by WorkBuddy itself as a user-level MCP server.
+
+What `setup.mjs` does:
+
+1. Copies the runtime to `~/.workbuddy/wb-statbar/` (`%USERPROFILE%\.workbuddy\wb-statbar\` on Windows; used in place if you run from the install dir)
+2. **Removes legacy autostart leftovers**: macOS `com.workbuddy.statbar*.plist` LaunchAgents, Windows `WorkBuddy-StatBar` scheduled task + startup script, old export line in `~/.zprofile`
+3. Sets `WORKBUDDY_REMOTE_DEBUGGING_PORT=0` (Windows user env var; macOS `launchctl setenv` for the current login session + a marked `export` line in `~/.zprofile`). `0` makes Chromium assign a random debugging port per WorkBuddy instance; the daemon scans loopback ports and matches each profile's account `uid` from the page URL (`accountSnapshot.uid`) against the profile's session ledger — multiple accounts / windows never mix.
+4. **Registers a WorkBuddy user-level MCP server**:
+   - `<wb-home>/mcp.json` → `mcpServers['wb-statbar'] = { command: <stable node path>, args: [<install>/agent.mjs, '--mcp', '--wb-home', <wb-home>] }`
+   - `<wb-home>/mcp-approvals.json` → matching trust entry (same `computeTrustConfigHash` algorithm as the client; written for both `~/.workbuddy` and `~/.workbuddy-ai` when present)
+   - `node` is picked from a stable install outside WorkBuddy when possible; override with `WB_STATBAR_NODE=/path/to/node`
+5. Stops the previous daemon (if any) and waits for WorkBuddy to spawn the new MCP one.
+
+There is no need to configure launchd / scheduled tasks / startup scripts — v3.0 handles everything through MCP; `supervisor.mjs` is kept only for old setups.
+
+If WorkBuddy is running **without** any debugging port (e.g. restarted by the official updater without the env var), the daemon relaunches it once with `--env WORKBUDDY_REMOTE_DEBUGGING_PORT=0` after ~30 s (cooldown / rate limit / circuit breaker; disable with `WB_STATBAR_NO_RELAUNCH=1`).
+
 ### Windows
 
-If `node` is not on PATH, use the bundled runtime:
+If `node` is not on PATH, use WorkBuddy's bundled Node:
 
 ```powershell
 $node = (Get-ChildItem "$env:USERPROFILE\.workbuddy\binaries\node\versions" -Directory |
@@ -61,121 +106,107 @@ $node = (Get-ChildItem "$env:USERPROFILE\.workbuddy\binaries\node\versions" -Dir
 & $node .\setup.mjs
 ```
 
-The Windows installer will:
-
-1. Copy the program to `%USERPROFILE%\.workbuddy\wb-statbar\`
-2. Set the user environment variable `WORKBUDDY_REMOTE_DEBUGGING_PORT=0` — WorkBuddy launches with `--remote-debugging-port=0`, so Chromium assigns **each instance** its own random debugging port (in practice WorkBuddy / Electron does **not** write a `DevToolsActivePort` file). The daemon scans localhost listening ports, reads `accountSnapshot.uid` from each CDP page URL and matches it against `sessions.user_id` in every discovered WorkBuddy profile's database, giving each profile its own instance (port, page connections and collector) — **multiple WorkBuddy windows (different accounts/profiles) each get a bar showing their own profile's session data**, with no cross-talk
-3. Register a logon scheduled task `WorkBuddy-StatBar` with a 2-minute repetition trigger for self-healing, and start it immediately (detached from the caller's process tree)
-4. Place `WorkBuddy-StatBar.vbs` in `shell:startup` as a redundant autostart; duplicates back off via the 9341 health check / `EADDRINUSE`
-
 ### macOS
 
-The macOS installer will:
+Run `node setup.mjs`, then fully quit WorkBuddy (menu-bar icon → Quit) and reopen it.
 
-1. Copy the program to `~/.workbuddy/wb-statbar/`
-2. Run `launchctl setenv WORKBUDDY_REMOTE_DEBUGGING_PORT=9340` (effective immediately for the login session) and write `~/Library/LaunchAgents/com.workbuddy.statbar.env.plist` so it is restored on next login
-3. Append one `export` line to `~/.zprofile` (for terminal child processes; GUI apps rely on launchctl)
-4. Write and load `~/Library/LaunchAgents/com.workbuddy.statbar.daemon.plist` (`RunAtLoad` + `KeepAlive`) to keep the daemon alive
-
-**Fully quit WorkBuddy (including the menu-bar icon) and reopen it** so the new process picks up the debugging port. The daemon then attaches and pushes stats every 1.5 s.
-
-> macOS tip: if the bar does not appear after a restart, run `node setup.mjs --status` to confirm the daemon and env var, then `node agent.mjs --stats` to confirm collection works. The bar depends on your WorkBuddy build honoring `WORKBUDDY_REMOTE_DEBUGGING_PORT`; collection and the preview page do not.
-
-
-#### macOS supervisor (recommended)
-
-On macOS, WorkBuddy's official updater drops `--remote-debugging-port` when restarting the client, and some builds assign a random CDP port. `supervisor.mjs` + launchd handles this for good: it discovers the real CDP port automatically, restarts the agent on crash, and reconnects on port drift.
+### Status & uninstall
 
 ```bash
-# 1. Write a launchd plist (replace /path/to/node and /path/to/wb-statbar)
-cat > ~/Library/LaunchAgents/com.workbuddy.statbar.plist <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.workbuddy.statbar</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/path/to/node</string>
-    <string>/path/to/wb-statbar/supervisor.mjs</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-</dict></plist>
-PLIST
-
-# 2. Load (sleep after bootout — an immediate bootstrap hits an I/O error)
-launchctl bootout gui/$(id -u)/com.workbuddy.statbar 2>/dev/null; sleep 3
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.workbuddy.statbar.plist
-
-# 3. Verify
-launchctl print gui/$(id -u)/com.workbuddy.statbar | grep -E 'state =|pid ='
-curl -s http://127.0.0.1:9341/health
+node setup.mjs --status      # install dir / health / mcp entry & trust / relaunch state / legacy leftovers
+node setup.mjs --uninstall   # stop daemon, remove MCP entry & trust entry, clean legacy autostart, remove env var
 ```
 
-`/path/to/node` can be WorkBuddy's bundled Node (e.g. `~/.workbuddy/binaries/node/versions/<ver>/bin/node`); `/path/to/wb-statbar` is this repo. Logs: `logs/supervisor.log` under the run directory.
+In `--status`, look for `mcp[].matchesExpected === true`, `approved === true`, `health.ok === true`, and each `health.instances[]` having a `cdpPort` with `pages ≥ 1`.
 
-```bash
-node setup.mjs --status      # env var / autostart / daemon / health
-node setup.mjs --uninstall   # stop daemon, remove autostart, clear env var
-```
+## Not seeing it after a restart?
 
-Restart WorkBuddy once after uninstalling so the port closes.
-
-### Not seeing it after a restart?
-
-- The capsule sits **in the composer toolbar, immediately left of the native context-usage ring**: `8.1M tok  0.00 积分  54.4 tok/s ◯` (32 px tall, value first, small ring icon last touching the native ring). Click for the full panel.
-- Make sure WorkBuddy was **fully quit** (tray / no `WorkBuddy-app.exe` in Task Manager), not just its window closed.
-- Run `node setup.mjs --status` and check `scheduledTask`, `health.ok`, `daemonAlive`; log: `%USERPROFILE%\.workbuddy\wb-statbar\logs\agent.log` (Windows logs show `[<profile>] 发现调试端口 <port>（uid=…）` / `已接管页面` once attached).
-- **Multiple WorkBuddy instances**: since v1.0.3 on Windows every profile gets its own random debugging port and the daemon attaches to each profile separately with its own collector, so all running windows show their own bar (check `node setup.mjs --status`: `health.profiles` / `health.instances`; logs show `[<profile>/.workbuddy]` prefixes). After upgrading, run the new `setup.mjs` to move the scheduled task and old env value (9340) to `0`, then **reboot Windows or sign out and back in** — reopening WorkBuddy alone is not enough because Explorer keeps the old environment value. Extra profile locations can be added via `--extra-homes "<p1>;<p2>"` or `WB_STATBAR_EXTRA_HOMES`.
-- `WORKBUDDY_REMOTE_DEBUGGING_PORT` is a single global value; other tools using it (e.g. WorkBuddy RateBar, which needs a fixed port) conflict with this project (Windows uses `0`; macOS 9340).
+1. The bar sits inside the composer toolbar, right next to the native context-usage ring: a 32 px capsule `18.3M tok  30.35 积分  82.7 tok/s ◯`; click it for the stats / overview panel.
+2. Make sure WorkBuddy was **fully quit** before reopening (the MCP server is read from `mcp.json` at launch).
+3. Check `node setup.mjs --status` (`mcp[].matchesExpected / approved`, `health.ok`, `health.instances[].pages`) and the log `~/.workbuddy/wb-statbar/logs/agent.log`; a healthy startup logs:
+   ```
+   MCP 守护启动 pid=… version=3.0.0 wbHome=… 自动发现各 profile 调试端口…
+   [<profile>/.workbuddy] 发现调试端口 54321（uid=xxxxxxxx…）
+   [<profile>/.workbuddy] 已接管页面 WorkBuddy
+   ```
+4. If `approved=false` or `matchesExpected=false`, re-run `node setup.mjs` and restart WorkBuddy.
+5. Other tools that rely on `WORKBUDDY_REMOTE_DEBUGGING_PORT` (e.g. WorkBuddy RateBar, default 9339) conflict — the env var holds a single value.
+6. Relaunch diagnostics live in `~/.workbuddy/wb-statbar/relaunch.log` and `relaunch-state.json`.
 
 ## Preview without installing
 
-Open [`preview.html`](preview.html) in Chrome / Edge. It loads the real `inject.js`, renders with a fictional demo snapshot, and lets you toggle dark / light plus four scenes: snapshot, live simulation, empty session, disconnected.
+Open [`preview.html`](preview.html) in Chrome / Edge. It loads the real `inject.js` with mock data, supports dark / light plus four scenarios (snapshot / live simulation / new session / offline), and never reads local sessions.
 
 ## How it works
 
 ```
 ~/.workbuddy/projects/*/<sessionId>.jsonl ─┐
-                                           ├─▶ collector.mjs (read-only, incremental)
-~/.workbuddy/workbuddy.db ─────────────────┘          │
-                                                      ▼
-                                        agent.mjs (daemon)
-                                        · 127.0.0.1:9341 /health /api/stats
-                                        · per-instance random port (Windows: localhost scan + account-uid profile matching; macOS: auto-discovery) CDP inject + push every 1.5s
-                                                      │
-                                                      ▼
-WorkBuddy renderer  ◀── inject.js (fixed capsule beside the native context ring)
+~/.workbuddy/workbuddy.db (read-only) ─────┤
+~/.workbuddy/artifact-index/<sid>.json ────┤
+~/.workbuddy/mcp.json (wb-statbar entry) ──┘
+        │ WorkBuddy reads mcp.json + mcp-approvals.json at launch and spawns:
+        │   node agent.mjs --mcp --wb-home <home>   (stdio JSON-RPC: initialize/ping only)
+        ▼
+   agent.mjs --mcp  (lives exactly as long as WorkBuddy)
+        · 127.0.0.1:9341 /health /api/stats
+        · scans loopback ports for each profile's CDP port (page uid ↔ ledger user_id)
+        · injects inject.js via CDP and pushes metrics every 1.5 s
+        │
+        ▼
+WorkBuddy renderer  ◀── inject.js (capsule + stats/overview panel, position: fixed, host DOM untouched)
 ```
 
-- `collector.mjs` — incremental JSONL parser + read-only SQLite (`node:sqlite`) queries.
-- `agent.mjs` — daemon: waits for the CDP port, attaches to page targets, injects `inject.js`, pushes stats, serves the local stats API, and offers `--stats` / `--eval` / `--once`.
-- `inject.js` — resolves the current conversation id from the visible view DOM (composer container `.conversation-input[data-conversation-input-id]`, document root `.cr-document[data-root-id]`, selected sidebar card; `__wbEventBridge` is only a fallback and ignores broadcasts from background conversations), finds the composer card, positions a `position: fixed` bar under it, formats numbers and handles states.
-- `setup.mjs` / `guard.vbs` — installation, login autostart (scheduled task on Windows, LaunchAgent on macOS) and uninstallation.
-- See [`docs/architecture.md`](docs/architecture.md) for data schema, formulas and design notes.
+| File | Role |
+|---|---|
+| `collector.mjs` | Incremental JSONL parser; read-only queries against `workbuddy.db` and `artifact-index`; computes all metrics, context breakdown, speed series, task progress, file changes, artifacts |
+| `agent.mjs` | Daemon: runs as the MCP server spawned by WorkBuddy (`--mcp`), discovers profile CDP ports, injects & pushes, local stats API, cold-start relaunch; also `--stats` / `--eval` / `--once` |
+| `inject.js` | Renderer script: binds the visible conversation from the DOM (bridge only as fallback), renders the capsule and the stats/overview panel with collapsible lists |
+| `setup.mjs` | Install / uninstall / status: copy files, clean legacy autostart, write env var, write `mcp.json` + `mcp-approvals.json`, stop old daemon |
+| `preview.html` | High-fidelity demo page (real `inject.js` + mock data) |
+| `docs/architecture.md` | Detailed notes on data model, injection and coexistence design |
+
+Debug commands:
+
+```bash
+node agent.mjs --stats                                   # print metrics JSON for the active session (no CDP needed)
+node agent.mjs --stats --session <sessionId>             # specific session
+node agent.mjs --eval "JSON.stringify(window.__wbStatbar.state)"   # inspect the injected bar inside WorkBuddy
+node agent.mjs --once                                    # inject & push once
+node agent.mjs --daemon --verbose                        # foreground daemon with verbose logs (manual debug)
+node agent.mjs --mcp --wb-home ~/.workbuddy              # run as an MCP server (what WorkBuddy launches)
+```
 
 ## Privacy & security
 
-- Read-only: only `~/.workbuddy/projects/*/<sessionId>.jsonl` and `~/.workbuddy/workbuddy.db` (`readOnly`). No session or database file is written.
-- No outbound network: the stats server listens on `127.0.0.1:9341` only.
-- Modifications are limited to: `WORKBUDDY_REMOTE_DEBUGGING_PORT` (`0` on Windows, `9340` on macOS), the autostart entry (scheduled task + startup VBS on Windows, two LaunchAgents + one `~/.zprofile` line on macOS), and `~/.workbuddy/wb-statbar/`. All removed by `--uninstall`.
-- The debugging port binds to `127.0.0.1` (random per instance on Windows, 9340 on macOS), but any local process can connect via CDP and control the corresponding WorkBuddy client while it is open (inherent to CDP). Uninstall + restart if that matters to you.
+- **Read-only**: only reads `~/.workbuddy*(/projects/*/<sessionId>.jsonl, workbuddy.db, artifact-index)`. It never writes session or database files.
+- **No network**: collector, daemon and injected script make no outbound requests; the stats API listens on `127.0.0.1:9341` only.
+- **What it changes** (all removed by `--uninstall`):
+  - `~/.workbuddy/mcp.json` (and `~/.workbuddy-ai/mcp.json`): adds one `wb-statbar` entry under `mcpServers` (other servers untouched)
+  - `~/.workbuddy/mcp-approvals.json` (and `~/.workbuddy-ai/…`): adds one trust key (other keys untouched)
+  - env var `WORKBUDDY_REMOTE_DEBUGGING_PORT=0` (Windows user env; macOS `launchctl setenv` + a marked `export` line in `~/.zprofile`)
+  - `~/.workbuddy/wb-statbar/` (program, logs, `relaunch-state.json`, `relaunch.log`)
+  - removes legacy autostart leftovers on install / uninstall (`~/Library/LaunchAgents/com.workbuddy.statbar*.plist`, Windows scheduled task & startup script)
+- **Debugging port**: binds a random port on `127.0.0.1`; any local process can still connect to it via CDP and control that WorkBuddy client (inherent to CDP). Skip installing, or uninstall + restart, if that matters to you.
 
 ## Limitations
 
-- Tested on **Windows and macOS** (Windows: WorkBuddy Desktop 5.13.2; macOS: 5.12.3); Linux untested.
-- Relies on client internals (`providerData.rawUsage`, `stepSeq`, `credit_json`, DOM classes/attributes such as `.cr-input-container`, `.conversation-input[data-conversation-input-id]`, `.cr-document[data-root-id]`, and `__wbEventBridge` as fallback). App upgrades may break parsing or positioning.
-- `tok/s` is a session average of settled steps, not an instant rate; `completion_tokens` may include hidden reasoning tokens reported by the server.
-- Sub-agent accounting (since v1.0.4): `<sessionId>/subagents/agent-*.jsonl` is read incrementally and sub-agent tokens / credits are added to the token, credit and cache-hit totals (sub-agent credits come from each step's `rawUsage.credit`, since sub-agents are not written to `session_usage`). Rounds, steps and tok/s still cover the main session only, matching the client's bottom-left readout. If the sub-agent directory or fields change in a future client, those numbers may under-count; the first calculation for a heavy multi-agent session parses the whole sub-agent directory (~1.4 s for 48 MB here), then stays incremental.
-- Credits are streamed; an in-flight turn keeps changing until settled.
-- JSONL lines that fail to parse are skipped; token totals may differ slightly from official billing (credits come straight from the official ledger fields).
-- Unofficial tool, no affiliation; use at your own risk.
-- **Antivirus heuristics**: on Windows, `setup.mjs` changes a user environment variable, registers a logon scheduled task and terminates an old daemon process. Behavior-based endpoint security may flag this (observed: Kaspersky Endpoint Security raised `PDM:Trojan.Win32.Generic`; files and task were left intact). Add the install/workspace folders to your AV exclusions first; if the task is blocked, run the daemon manually with `node agent.mjs --daemon --port 0`.
+- **Scope of verification**: macOS (arm64) + WorkBuddy 5.13.2 fully verified for this release (capsule, stats / overview panel, expansion, MCP handshake & trust entry, relaunch logic). Windows 5.13.2 was verified for collection / injection / daemon, but the v3.0 MCP install path has not been re-tested on a Windows machine; Linux untested.
+- **Internal formats**: `providerData.rawUsage / stepSeq / conversationRequestId`, `workbuddy.db` `session_usage.credit_json`, `acp-terminal-state.turnFileChanges`, `artifact-index/<sessionId>.json`, `TaskCreate / TaskUpdate` arguments, DOM class names (`.cr-input-container`, `.conversation-input[data-conversation-input-id]`, `.cr-document[data-root-id]`, `.wb-home-route`, `.cr-context-usage-tooltip-trigger`) and `__wbEventBridge` are all private internals. Client updates may break fields and show `—` / dim / hide the bar; `collector.mjs` / `inject.js` then need updating.
+- **MCP coexistence**: the daemon exists only while WorkBuddy runs. It relies on the client loading user-level `mcp.json` and the trust entry at launch; if a future client changes the trust hash algorithm, re-run `setup.mjs`.
+- **Cold-start relaunch**: when WorkBuddy is running but no usable debugging port is found, the daemon restarts WorkBuddy once with `--env WORKBUDDY_REMOTE_DEBUGGING_PORT=0` (with cooldown & circuit breaker; may interrupt UI work). Disable with `WB_STATBAR_NO_RELAUNCH=1`.
+- **`tok/s`** is a session average of settled steps; `completion_tokens` may include hidden reasoning tokens, so it can exceed plain-text speed.
+- **Sub-agents**: token / credit / cache-hit totals include `<sessionId>/subagents/agent-*.jsonl`; rounds / steps / tok/s count the main session only. The first computation parses the whole sub-agent directory (≈1.4 s for 48 MB locally, incremental afterwards).
+- **Credits stream**: values keep rising until a turn is settled.
+- **Env var conflicts**: `WORKBUDDY_REMOTE_DEBUGGING_PORT` is a single global value; conflicts with other tools using it (e.g. RateBar).
+- **Data caveats**: malformed JSONL lines are skipped; numbers may differ slightly from official billing. File-change detail is capped at 60 rows, artifact detail at 30 (counts remain complete).
+- **Unofficial tool**: no long-term compatibility guarantee; use at your own risk.
+- **Antivirus heuristics**: on Windows `setup.mjs` edits the user environment, writes `mcp.json`, cleans up old scheduled tasks and stops an old process — behavior-based endpoint security may flag this (Kaspersky once raised `PDM:Trojan.Win32.Generic` against a previous version; nothing was removed). Add the folders to exclusions first.
 
 ## Credits
 
-- Composer-card anchoring, `__wbEventBridge` conversation-id capture and the env-var debug-port trick were inspired by [baochaofan0404/workbuddy-ratebar](https://github.com/baochaofan0404/workbuddy-ratebar) (MIT). This project is an independent implementation with different metrics, daemon and installer.
-- Metric naming follows conventions common to DeepSeek Harness and Claude Code statusline tools.
+- Composer-card positioning, the `__wbEventBridge` fallback for session ids and the debugging-port env var trick were informed by [baochaofan0404/workbuddy-ratebar](https://github.com/baochaofan0404/workbuddy-ratebar) (MIT). Code and UI here are original; metric definitions, coexistence model and installer differ.
+- The "user-level MCP server + daemon lives with the client" pattern and the overview-panel layout were inspired by [agy-powertools](https://github.com/whitebr1ck/agy-powertools); the WorkBuddy `mcp.json` / `mcp-approvals.json` behaviour comes from local experiments against the client.
+- Metric naming (rounds / steps / session-average tok/s / cache hit rate) follows common DeepSeek Harness and Claude Code statusline conventions.
 
 ## License
 
