@@ -88,9 +88,8 @@ function extractUsage(d, pd) {
   return null;
 }
 
-function newState(file) {
+function freshState() {
   return {
-    file,
     offset: 0,
     remainder: Buffer.alloc(0),
     rounds: 0,
@@ -101,20 +100,72 @@ function newState(file) {
     contextUsage: null,    // 最近一条 context-usage 的 usageByCategory（官方上下文分项）
     lastModel: '',         // 最近一次模型调用的名称
     freshInput: null,      // 最近一步的非缓存输入 token（prompt_cache_miss_tokens）
+    roundsData: new Map(), // round -> { round, steps, credits, reqs: Map<req,{input,output}> } 每轮明细
+    toolCalls: 0,          // 主会话 function_call 记录数
+    toolTimeMs: 0,         // callId 配对的 function_call → function_call_result 耗时之和（毫秒）
+    toolPending: new Map(),// callId -> 起始时间戳（等待结果的工具调用）
+    topTools: new Map(),   // 工具名 -> 调用次数
+    reasoningTokens: 0,    // rawUsage.completion_tokens_details.reasoning_tokens 累加（按 step 去重）
+    modelSteps: new Map(), // providerData.model -> 模型步数（按 step 去重）
+    taskCalls: [],         // 主会话 Task/Agent 调用的 { name, description, prompt }（用于子代理命名）
+    firstUserText: '',     // 首条 user 消息文本（子代理文件用于与 Task prompt 匹配）
   };
 }
 
+function newState(file) {
+  return { file, ...freshState() };
+}
+
 function resetState(st) {
-  st.offset = 0;
-  st.remainder = Buffer.alloc(0);
-  st.rounds = 0;
-  st.steps = new Map();
-  st.reqs = new Map();
-  st.credits = 0;
-  st.boundary = null;
-  st.contextUsage = null;
-  st.lastModel = '';
-  st.freshInput = null;
+  const file = st.file;
+  for (const k of Object.keys(st)) delete st[k];
+  st.file = file;
+  Object.assign(st, freshState());
+}
+
+// 从 message.content（字符串或 [{type:'text'|'input_text', text}]）里取纯文本
+function contentText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  let out = '';
+  for (const x of content) {
+    if (typeof x === 'string') { out += x; continue; }
+    if (x && typeof x.text === 'string') out += x.text;
+  }
+  return out;
+}
+
+// 解析 function_call.arguments（可能是 JSON 字符串或对象）
+function parseArgs(args) {
+  if (args && typeof args === 'object') return args;
+  if (typeof args === 'string' && args.trim()) {
+    try {
+      const o = JSON.parse(args);
+      if (o && typeof o === 'object') return o;
+    } catch (e) { /* ignore */ }
+  }
+  return null;
+}
+
+const TASK_TOOL_RE = /^(task|agent|subagent)$/i;
+
+// 子代理首条 user 消息里通常包含 Task/Agent 调用的 prompt（外层可能包着 system-reminder）；
+// 先按 prompt 前缀匹配，再退回按子代理名（You are **name**）匹配。匹配不到返回 null。
+function matchTaskCall(tasks, userText) {
+  if (!Array.isArray(tasks) || !tasks.length) return null;
+  const text = typeof userText === 'string' ? userText : '';
+  if (!text) return null;
+  for (const t of tasks) {
+    const p = (t.prompt || '').trim();
+    if (p.length >= 8) {
+      const probe = p.slice(0, Math.min(p.length, 160));
+      if (text.includes(probe)) return t;
+    }
+  }
+  for (const t of tasks) {
+    if (t.name && text.includes('**' + t.name + '**')) return t;
+  }
+  return null;
 }
 
 function consumeRecord(st, d) {
@@ -126,11 +177,41 @@ function consumeRecord(st, d) {
   if (type === 'message' && d.role === 'user') {
     st.rounds += 1;
     st.boundary = ts || st.boundary;
+    if (!st.firstUserText) st.firstUserText = contentText(d.content);
+    st.roundsData.set(st.rounds, { round: st.rounds, steps: 0, credits: 0, reqs: new Map() });
     return;
   }
   if (type === 'function_call_result') {
     st.boundary = ts || st.boundary;
+    // 工具耗时：按 callId 配对 function_call → function_call_result
+    const cid = d.callId || d.call_id;
+    if (cid && st.toolPending.has(cid)) {
+      const t0 = st.toolPending.get(cid);
+      st.toolPending.delete(cid);
+      if (ts && t0 && ts >= t0) st.toolTimeMs += ts - t0;
+    }
     return;
+  }
+  if (type === 'function_call') {
+    st.toolCalls += 1;
+    if (d.name) st.topTools.set(d.name, (st.topTools.get(d.name) || 0) + 1);
+    if (d.callId && ts && !st.toolPending.has(d.callId)) st.toolPending.set(d.callId, ts);
+    // Task / Agent 子代理调用：记下名称、描述、prompt，用于给子代理 JSONL 命名
+    if (d.name && TASK_TOOL_RE.test(d.name)) {
+      const a = parseArgs(d.arguments);
+      if (a) {
+        const prompt = typeof a.prompt === 'string' ? a.prompt : '';
+        const name = a.subagent_name || a.subagent_type || a.name || '';
+        const description = typeof a.description === 'string' ? a.description : '';
+        if (prompt || name || description) {
+          st.taskCalls.push({
+            name: typeof name === 'string' ? name : '',
+            description: description.slice(0, 60),
+            prompt,
+          });
+        }
+      }
+    }
   }
   // 官方上下文分项快照（systemPrompt / conversation / tools / mcp / skills）
   if (type === 'context-usage' && d.usageByCategory && typeof d.usageByCategory === 'object') {
@@ -145,8 +226,10 @@ function consumeRecord(st, d) {
   const key = `${req}::${seq}`;
   let step = st.steps.get(key);
   if (!step) {
-    step = { start: st.boundary != null ? st.boundary : ts, end: ts, usage: null };
+    step = { start: st.boundary != null ? st.boundary : ts, end: ts, usage: null, round: st.rounds };
     st.steps.set(key, step);
+    const rd = st.roundsData.get(st.rounds);
+    if (rd) rd.steps += 1;
   } else {
     if (ts && (!step.end || ts > step.end)) step.end = ts;
   }
@@ -164,6 +247,18 @@ function consumeRecord(st, d) {
     if (usage.credit != null && !step.hasCredit) {
       step.hasCredit = true;
       st.credits += usage.credit;
+      const rd = st.roundsData.get(step.round);
+      if (rd) rd.credits += usage.credit;
+    }
+    // 按 step 去重的一次性统计：思考 token 与模型分布
+    if (!step.counted) {
+      step.counted = true;
+      if (step.model) st.modelSteps.set(step.model, (st.modelSteps.get(step.model) || 0) + 1);
+      if (pd.rawUsage) {
+        const det = pd.rawUsage.completion_tokens_details;
+        const rt = det && typeof det === 'object' ? num(det.reasoning_tokens) : 0;
+        if (rt > 0) st.reasoningTokens += rt;
+      }
     }
     // 按请求聚合 token：同一个 request 内每个 step 的 prompt 都是同一份上下文快照
     // （随工具调用逐步增长），逐 step 累加会重复计数约一个数量级。
@@ -173,6 +268,14 @@ function consumeRecord(st, d) {
     if (usage.input > agg.input) agg.input = usage.input;
     if (usage.cached > agg.cached) agg.cached = usage.cached;
     agg.output += usage.output;
+    // 每轮明细：同样按 request 去重（input 取最大、output 累加）
+    const rd = st.roundsData.get(step.round);
+    if (rd) {
+      let ra = rd.reqs.get(req);
+      if (!ra) { ra = { input: 0, output: 0 }; rd.reqs.set(req, ra); }
+      if (usage.input > ra.input) ra.input = usage.input;
+      ra.output += usage.output;
+    }
   }
 }
 
@@ -372,22 +475,44 @@ export class Collector {
     return entry;
   }
 
-  _subStats(sessionId, mainFile) {
+  _subStats(sessionId, mainFile, taskCalls) {
     const entry = this._refreshSubagents(sessionId, mainFile);
-    const out = { count: 0, steps: 0, input: 0, output: 0, cached: 0, credits: 0 };
+    const out = { count: 0, steps: 0, input: 0, output: 0, cached: 0, credits: 0, list: [] };
     for (const a of entry.agents.values()) {
       const st = a.state;
       let has = false;
+      let input = 0, output = 0, cached = 0;
       for (const agg of st.reqs.values()) {
         has = true;
-        out.input += agg.input;
-        out.output += agg.output;
-        out.cached += agg.cached;
+        input += agg.input;
+        output += agg.output;
+        cached += agg.cached;
       }
-      if (has || st.steps.size) { out.count += 1; out.steps += st.steps.size; }
+      const steps = st.steps.size;
+      const active = has || steps > 0;
+      if (active) { out.count += 1; out.steps += steps; }
+      out.input += input; out.output += output; out.cached += cached;
       out.credits += st.credits;
+      if (!active) continue;
+      // 子代理命名：用主会话 Task/Agent 调用的 prompt 与子代理首条 user 消息匹配
+      const id = path.basename(a.file).replace(/\.jsonl$/, '');
+      const task = matchTaskCall(taskCalls, st.firstUserText);
+      const tokens = input + output;
+      out.list.push({
+        id,
+        name: (task && task.name) || id,
+        description: (task && task.description) || '',
+        steps,
+        tokens,
+        input,
+        output,
+        cached,
+        cacheRate: input > 0 ? round((cached / input) * 100, 1) : null,
+        credits: round(st.credits, 2) || 0,
+      });
     }
     out.credits = round(out.credits, 2) || 0;
+    out.list.sort((x, y) => (y.credits - x.credits) || (y.tokens - x.tokens) || x.id.localeCompare(y.id));
     return out;
   }
 
@@ -410,7 +535,7 @@ export class Collector {
     }
     // 子代理（Task / 团队成员）独立 JSONL：token 与积分并入会话合计；
     // 轮次 / 步数 / tok/s 仍只算主会话（与客户端左下角 39 轮 · 211 步 · 68.8 tok/s 保持一致）。
-    const sub = this._subStats(sid, entry ? entry.file : null);
+    const sub = this._subStats(sid, entry ? entry.file : null, state.taskCalls);
     const input = mainInput + sub.input;
     const output = mainOutput + sub.output;
     const cached = mainCached + sub.cached;
@@ -446,6 +571,26 @@ export class Collector {
     const credits = mainCredits != null ? round(mainCredits + subCredits, 2) : (subCredits > 0 ? subCredits : null);
     const totalTokens = input + output;
     const working = meta.status === 'working' || meta.status === 'running';
+    // 模型分布：按 providerData.model 分组，步数降序
+    const models = [...state.modelSteps.entries()]
+      .filter(([, c]) => c > 0)
+      .map(([model, steps]) => ({ model, steps }))
+      .sort((a, b) => (b.steps - a.steps) || a.model.localeCompare(b.model));
+    // 每轮明细：最近 5 轮（新→旧），token 用该轮内 request 去重口径
+    const roundsList = [...state.roundsData.values()]
+      .filter((r) => r.round > 0 && r.steps > 0)
+      .sort((a, b) => b.round - a.round)
+      .slice(0, 5)
+      .map((r) => {
+        let tokens = 0;
+        for (const a of r.reqs.values()) tokens += a.input + a.output;
+        return { round: r.round, steps: r.steps, tokens, credits: round(r.credits, 2) || 0 };
+      });
+    // 工具调用最多的前几个（辅助展示，不参与面板主视觉）
+    const topTools = [...state.topTools.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name))
+      .slice(0, 6);
     return {
       ok: true,
       sessionId: sid,
@@ -484,6 +629,14 @@ export class Collector {
       tpsLatest: tpsLatest != null ? round(tpsLatest, 1) : null,
       series: recentSeries,
       genSeconds: round(speedDur, 1),
+      // v2.1 新增（方案 B 数据仪表）
+      toolCalls: state.toolCalls,
+      toolTimeSec: round(state.toolTimeMs / 1000, 1) || 0,
+      topTools,
+      reasoningTokens: Math.round(state.reasoningTokens),
+      models,
+      roundsList,
+      subagents: sub.list,
       generatedAt,
     };
   }

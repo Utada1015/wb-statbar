@@ -17,6 +17,7 @@
  * ========================================================================== */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -53,6 +54,50 @@ const PID_FILE = path.join(LOG_DIR, 'agent.pid');
 const PUSH_INTERVAL = 1500;
 
 const collector = new Collector(WB_HOME);
+
+// 多 home 自动适配：WorkBuddy 新版客户端会把数据目录迁到 ~/.workbuddy-ai（或其它 .workbuddy*）。
+// 页面 DOM 给的 sessionId 只会在真正存着它的那个 home 里找到 session JSONL；
+// 主 collector 找不到（session_file_not_found）时，自动在其它候选 home 里兜底。
+function discoverOtherHomes(primary) {
+  const out = [];
+  const seen = new Set();
+  try { seen.add(path.resolve(primary)); } catch (e) { /* ignore */ }
+  const add = (h) => {
+    if (!h) return;
+    let r;
+    try { r = path.resolve(h); } catch (e) { return; }
+    if (seen.has(r)) return;
+    if (fs.existsSync(path.join(r, 'workbuddy.db'))) { seen.add(r); out.push(r); }
+  };
+  const home = os.homedir();
+  add(path.join(home, '.workbuddy-ai'));
+  try {
+    for (const d of fs.readdirSync(home, { withFileTypes: true })) {
+      if (d.isDirectory() && /^\.?workbuddy/i.test(d.name)) add(path.join(home, d.name));
+    }
+  } catch (e) { /* ignore */ }
+  for (const h of String(EXTRA_HOMES || '').split(path.delimiter).map((s) => s.trim()).filter(Boolean)) add(h);
+  return out;
+}
+const OTHER_HOMES = discoverOtherHomes(WB_HOME);
+const otherCollectors = new Map();
+function otherCollector(home) {
+  let c = otherCollectors.get(home);
+  if (!c) { c = new Collector(home); otherCollectors.set(home, c); }
+  return c;
+}
+// 在主 collector 里算不到该会话时，按其它 home 依次兜底
+function computeStatsAny(sid, primary) {
+  const first = primary.computeStats(sid);
+  if (first && first.ok) return first;
+  for (const h of OTHER_HOMES) {
+    try {
+      const s = otherCollector(h).computeStats(sid);
+      if (s && s.ok) return s;
+    } catch (e) { /* ignore */ }
+  }
+  return first;
+}
 
 /* ---------------------------------------------------------------- 日志 */
 let logFd = null;
@@ -212,16 +257,24 @@ function extractUidFromUrl(url) {
   } catch (e) { /* ignore */ }
   return '';
 }
-// 本机回环监听端口（Windows netstat，无需第三方工具）
+// 本机回环监听端口（macOS 用 lsof，Windows 用 netstat，无需第三方库）
 function listListeningPorts() {
   const ports = new Set();
   try {
-    const out = execFileSync('netstat', ['-ano', '-p', 'tcp'], { encoding: 'utf8', windowsHide: true, timeout: 4000 });
-    for (const line of String(out).split(/\r?\n/)) {
-      const m = line.match(/^\s*TCP\s+\S+:(\d+)\s+(?:0\.0\.0\.0:0|\[::\]:0|\*:\*)\s+\S+\s+\d+/);
-      if (m) ports.add(Number(m[1]));
+    if (process.platform === 'darwin') {
+      const out = execFileSync('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'], { encoding: 'utf8', timeout: 4000 });
+      for (const line of String(out).split(/\r?\n/)) {
+        const m = line.match(/127\.0\.0\.1:(\d+)\s+\(LISTEN\)/);
+        if (m) ports.add(Number(m[1]));
+      }
+    } else {
+      const out = execFileSync('netstat', ['-ano', '-p', 'tcp'], { encoding: 'utf8', windowsHide: true, timeout: 4000 });
+      for (const line of String(out).split(/\r?\n/)) {
+        const m = line.match(/^\s*TCP\s+\S+:(\d+)\s+(?:0\.0\.0\.0:0|\[::\]:0|\*:\*)\s+\S+\s+\d+/);
+        if (m) ports.add(Number(m[1]));
+      }
     }
-  } catch (e) { /* netstat 失败时返回空，下一轮再试 */ }
+  } catch (e) { /* 端口枚举失败时返回空，下一轮再试 */ }
   return [...ports];
 }
 // 扫描本机监听端口中带 WorkBuddy CDP 页面的端口，返回 [{ port, uid }]
@@ -284,11 +337,14 @@ function discoverProfileHomes(primary) {
     catch (e) { return []; }
   };
   const p = path.resolve(primary);
-  const realUserHome = path.dirname(path.dirname(p));
+  // primary 形如 ~/.workbuddy 或 ~/.workbuddy-ai：其父目录即真实用户目录
+  const realUserHome = /^\.?workbuddy/i.test(path.basename(p)) ? path.dirname(p) : path.dirname(path.dirname(p));
   add(path.join(realUserHome, '.workbuddy'));
+  add(path.join(realUserHome, '.workbuddy-ai'));
   for (const d of safeDirs(realUserHome)) {
+    add(path.join(realUserHome, d));
     add(path.join(realUserHome, d, '.workbuddy'));
-    if (/^workbuddy/i.test(d)) {
+    if (/^\.?workbuddy/i.test(d)) {
       for (const e of safeDirs(path.join(realUserHome, d))) add(path.join(realUserHome, d, e, '.workbuddy'));
     }
   }
@@ -391,7 +447,7 @@ async function pushOnceTo(conn, cache, col = collector) {
     return stats;
   }
   let stats = cache.get(sid || '::none');
-  if (!stats) { stats = col.computeStats(sid); cache.set(sid || '::none', stats); }
+  if (!stats) { stats = computeStatsAny(sid, col); cache.set(sid || '::none', stats); }
   await conn.cdp.evaluate('window.__wbStatbar && window.__wbStatbar.update(' + JSON.stringify(stats) + ')');
   return stats;
 }
@@ -419,7 +475,7 @@ function makeDaemonInstances() {
 async function main() {
   if (STATS_ONLY) {
     const id = SESSION_ARG || collector.getActiveSessionId();
-    console.log(JSON.stringify(collector.computeStats(id), null, 2));
+    console.log(JSON.stringify(computeStatsAny(id, collector), null, 2));
     return;
   }
 

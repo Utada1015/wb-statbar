@@ -1,11 +1,11 @@
 # wb-statbar
 
-> 给 WorkBuddy 桌面端输入框工具栏加一枚原生风格紧凑胶囊：**会话总 token · 会话总积分 · 速度**，悬停弹出分区统计面板。  
+> 给 WorkBuddy 桌面端输入框工具栏加一枚原生风格紧凑胶囊：**会话总 token · 会话总积分 · 速度**，悬停浮起、点击弹出数据仪表分区面板。  
 > 全部来自本机文件的只读采集，不联网、不上传、不修改安装包。
 
-![WorkBuddy 真机效果](assets/live-workbuddy-bar.png?v=2)
+![WorkBuddy 真机效果](assets/live-workbuddy-bar.png?v=3)
 
-> v2.0 起状态条融入工具栏：紧挨原生上下文占用环左侧，32px 高、同款主题变量，只显示 token / 积分 / 速度；数字在前、小环图标在后紧贴原生环（antigravity 风格）；完整指标在悬停卡片里。
+> v2.0 起状态条融入工具栏：紧挨原生上下文占用环左侧，32px 高、同款主题变量，只显示 token / 积分 / 速度；数字在前、小环图标在后紧贴原生环（antigravity 风格）；v2.1 起改为数据仪表面板：悬停只做轻量浮起，点击胶囊展开（点外 / ESC 关闭）。
 
 **中文** | [English](README.en.md) · [MIT](LICENSE) · 已验证 WorkBuddy 桌面端 5.12.3（Windows + macOS）
 
@@ -21,7 +21,7 @@
 
 WorkBuddy 自带的上下文用量只显示当前窗口占比，看不到「这个会话一共用了多少 token / 积分、跑得多快、缓存命中多少」；会话轨迹要右键翻菜单，第三方工具要么没有官方效果图、要么要改 `app.asar` 或附带一大堆账号管理功能。
 
-wb-statbar 只做一件事：把会话用量无缝放进 WorkBuddy 输入框工具栏，平时只露三项极简读数，悬停看全部口径。实现上：
+wb-statbar 只做一件事：把会话用量无缝放进 WorkBuddy 输入框工具栏，平时只露三项极简读数，点击看全部口径。实现上：
 
 - **只读本地文件**：会话日志 JSONL + `workbuddy.db`，不联网、不上传
 - **不碰安装目录**：利用 WorkBuddy 原生支持的 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 环境变量开本机调试端口，CDP 注入渲染脚本
@@ -33,11 +33,11 @@ wb-statbar 只做一件事：把会话用量无缝放进 WorkBuddy 输入框工�
 
 | WorkBuddy 真机（深色） | 预览页 · 深色 |
 |---|---|
-| ![真机](assets/live-workbuddy-bar.png?v=2) | ![preview dark](assets/preview-dark.png?v=2) |
+| ![真机](assets/live-workbuddy-bar.png?v=3) | ![preview dark](assets/preview-dark.png?v=3) |
 
 预览页浅色：
 
-![preview light](assets/preview-light.png?v=2)
+![preview light](assets/preview-light.png?v=3)
 
 ## 指标口径
 
@@ -48,16 +48,20 @@ wb-statbar 只做一件事：把会话用量无缝放进 WorkBuddy 输入框工�
 | `53.2M tok` | 工具栏胶囊 | **会话总 token** = 按请求去重的输入快照 + Σ 输出，**含子代理**。同一请求内多个模型步共享一份逐步增长的上下文快照，只取最终快照一次（输入含缓存命中部分），避免约一个数量级的虚高 | 主会话 JSONL + `<sessionId>/subagents/agent-*.jsonl` |
 | `207.36 积分` | 工具栏胶囊 | **会话总积分** = `session_usage.credit_json` 各请求求和 + 同会话子代理 JSONL 的 `rawUsage.credit` 合计。积分流式累加，本轮未结算时数字会继续上涨，结算后才定稿 | `~/.workbuddy/workbuddy.db`（只读打开）+ 子代理 JSONL |
 | `xx.x tok/s` | 工具栏胶囊（绿色高亮） | **会话平均输出速度** = 已结算步骤的输出 token 总数 ÷ 这些步骤的生成耗时之和。单步耗时 = 上一条工具结果 / 用户消息结束 → 本步最后一条记录；已剔除工具执行与等待，不是瞬时滑窗速度 | 同上，`rawUsage.completion_tokens` 与记录时间戳 |
-| `N 轮 · M 步` | 悬停面板 · Session statistics | **轮次** = 会话里用户消息条数（含进行中的这一轮）；**步数** = 模型调用步数，按 `(conversationRequestId, stepSeq)` 去重（含进行中步骤） | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
-| `缓存 97.5%` | 悬停面板 | **prompt 缓存命中率** = 按请求去重的 Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`（主会话 + 子代理合并）；向下取整到 1 位小数（99.96% 显示 99.9%，不四舍五入成 100%） | 主会话 + 子代理 JSONL |
-| `上下文 62.2%` | 悬停面板 · 顶部进度条 | 当前上下文占用 = `context-usage` 记录的 `contextTokens ÷ contextSize`；分段进度条按官方 `usageByCategory`（Messages / MCP / System tools / 系统提示词 / 技能预设）着色 | 同会话 JSONL 的 `context-usage` 记录 |
-| 模型 / 峰值 / 最新速度 / Fresh input / 子代理 | 悬停面板 | 实际模型名、`tpsPeak`、`tpsLatest`、最近一步的 `prompt_cache_miss_tokens`，以及子代理数量与其 token / 积分（含子代理时才有该分区） | 同会话 JSONL + 子代理 JSONL |
+| `N 轮 · M 步` | 点击面板 · 会话统计 | **轮次** = 会话里用户消息条数（含进行中的这一轮）；**步数** = 模型调用步数，按 `(conversationRequestId, stepSeq)` 去重（含进行中步骤） | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
+| `缓存 97.5%` | 点击面板 | **prompt 缓存命中率** = 按请求去重的 Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens`（主会话 + 子代理合并）；向下取整到 1 位小数（99.96% 显示 99.9%，不四舍五入成 100%） | 主会话 + 子代理 JSONL |
+| `上下文 62.2%` | 点击面板 · 顶部进度条 | 当前上下文占用 = `context-usage` 记录的 `contextTokens ÷ contextSize`；分段进度条按官方 `usageByCategory`（Messages / MCP / System tools / 系统提示词 / 技能预设）着色 | 同会话 JSONL 的 `context-usage` 记录 |
+| 模型 / 峰值 / 最新速度 / Fresh input | 点击面板 · 会话统计 | 实际模型名、`tpsPeak`、`tpsLatest`、最近一步 `prompt_cache_miss_tokens`；多模型时还有模型分布（按 `providerData.model` 的步数） | 同会话 JSONL |
+| 工具调用 / 思考 token | 点击面板 · 会话统计 | **工具调用** = 主会话 `function_call` 次数；**工具耗时** = 按 `callId` 配对 `function_call`→`function_call_result` 的耗时之和（并发调用分别累加，故可能大于墙钟时长）；**思考 token** = `rawUsage.completion_tokens_details.reasoning_tokens` 按 step 去重求和 | 主会话 JSONL |
+| 每轮明细 | 点击面板 · 每轮明细 | 按用户消息切轮，最近 5 轮各自的步数 / token / 积分（token 用该轮内 request 去重口径） | 主会话 JSONL |
+| 子代理明细 | 点击面板 · 子代理 | 每个子代理一行：`subagent_name` + 任务 `description`（来自主会话 `Agent` / `task` 调用参数）· token · 步数 · 积分 · 缓存率；上方汇总含子代理合计 / 主会话 / 合计 | 主会话 JSONL + 各子代理 `subagents/*.jsonl` |
 
 细节：
 
-- 悬停胶囊弹出 **antigravity 风格分区统计面板**：「上下文」分区（百分比 + 彩色分段进度条 + Messages / MCP / System tools / 系统提示词 / 技能预设 / Free space 分项）、「Throughput & cache」分区（最近 14 步速度蓝线 + 缓存命中率绿线双曲线）、「Session statistics」分区（Turns / steps、实际模型、总 token、均速 / 峰值 / 最新速度、缓存命中、积分、模型生成耗时、Fresh input），含子代理时追加「子代理」分区。跟随鼠标定位、自动适配深浅主题。
+- **交互（v2.1）**：悬停胶囊只做轻量浮起（1px 细描边 + 浅底 + 数值微亮）；**点击**胶囊弹出 / 收起面板，点面板外或按 ESC 也关。面板锚在输入框卡片上方（不遮输入区）、右缘与胶囊右缘对齐，不跟鼠标；打开期间数据照常实时刷新。自动适配深浅主题。
+- **面板（方案 B · 数据仪表）**：382px 宽、8px 圆角、实底、两列键值网格；分段全部中文：**上下文**（百分比 + 彩色分段进度条 + Messages / MCP / 系统工具 / 系统提示词 / 技能预设 / Free space）、**吞吐与缓存**（最近 14 步速度 + 缓存命中率双曲线 + 均速 / 峰值 / 最新）、**会话统计**（轮次步数、模型、总 token、积分、缓存命中、思考 token、工具调用、模型/耗时等）、**子代理**（仅当有子代理时出现：汇总 + 逐个子代理列表）、**每轮明细**（最近 5 轮）。
 - 胶囊里 token / 积分是次要字号与字色，速度用主题绿高亮、后面跟 16×16 圆环箭头图标；会话活跃时图标不透明、闲置半透明。数据超过 12 秒未更新整体变淡；**新建任务 / 首页**（WorkBuddy 的 `main.wb-home-route`）、新会话（0 轮 0 步）或守护断连时自动隐藏，不会把上一个会话的读数带过来。
-- 轮次 / 步数 / tok/s 只统计主会话（与客户端左下角显示一致）；**Token / 积分 / 缓存命中率含同会话子代理**（`<projects>/<cwd>/<sessionId>/subagents/agent-*.jsonl`，即 Task 子代理与团队成员会话），悬停面板可看主会话与子代理拆分。
+- 轮次 / 步数 / tok/s 只统计主会话（与客户端左下角显示一致）；**Token / 积分 / 缓存命中率含同会话子代理**（`<projects>/<cwd>/<sessionId>/subagents/*.jsonl`），点击面板可看主会话与子代理拆分以及每个子代理的明细。
 
 ## 安装
 
@@ -143,7 +147,7 @@ node setup.mjs --uninstall   # 停守护、删自启、移除环境变量（保�
 
 ## 重启后没看到？
 
-1. 状态条在**输入框工具栏右侧、原生上下文占用环（圆环图标）的左边**，是一个 32px 高的紧凑胶囊：`8.1M tok  0.00 积分  54.4 tok/s ◯`（数值在前，小环图标在后贴原生环）。三个数值分别是会话总 token、总积分、会话均速；悬停可见完整分区面板。
+1. 状态条在**输入框工具栏右侧、原生上下文占用环（圆环图标）的左边**，是一个 32px 高的紧凑胶囊：`8.1M tok  0.00 积分  54.4 tok/s ◯`（数值在前，小环图标在后贴原生环）。三个数值分别是会话总 token、总积分、会话均速；点击可见完整分区面板。
 2. 确认 WorkBuddy 是**完全退出**（托盘退出，或任务管理器里没有 `WorkBuddy-app.exe` 进程）再启动的；只关窗口不算。
 3. `node setup.mjs --status` 看 `scheduledTask`、`health.ok`、`daemonAlive`；日志在 `%USERPROFILE%\.workbuddy\wb-statbar\logs\agent.log`，正常会看到：
 

@@ -1,11 +1,11 @@
 # wb-statbar
 
-> A native-style compact capsule for the WorkBuddy composer toolbar: **session tokens · session credits · speed**, with a hover details panel.  
+> A native-style compact capsule for the WorkBuddy composer toolbar: **session tokens · session credits · speed**, with a click-to-open data-instrument details panel.  
 > Everything is read-only from local files. No network, no upload, no patching of the app bundle.
 
-![Live on WorkBuddy](assets/live-workbuddy-bar.png?v=2)
+![Live on WorkBuddy](assets/live-workbuddy-bar.png?v=3)
 
-> Since v2.0 the capsule sits to the left of the native context-usage ring in the toolbar (32 px tall, same theme variables), showing only tokens / credits / speed — numbers first, a small ring icon on the right hugging the native ring (antigravity style); full metrics live in the hover panel.
+> Since v2.0 the capsule sits to the left of the native context-usage ring in the toolbar (32 px tall, same theme variables), showing only tokens / credits / speed — numbers first, a small ring icon on the right hugging the native ring (antigravity style). Since v2.1, hovering only lifts the capsule and a **click** opens a Data-Instrument panel above the composer (sections: 上下文 / 吞吐与缓存 / 会话统计 / 子代理 / 每轮明细).
 
 [中文](README.md) | **English** · [MIT](LICENSE) · Verified on WorkBuddy Desktop 5.12.3 (Windows + macOS)
 
@@ -19,23 +19,27 @@ A real reading looks like this:
 
 ## Metrics
 
-The toolbar capsule only shows three items (value first, small ring icon last); everything else lives in the hover panel:
+The toolbar capsule only shows three items (value first, small ring icon last); everything else lives in the click panel:
 
 | Shown | Where | Meaning | Source |
 |---|---|---|---|
 | `53.2M tok` | capsule | **Session total tokens** = deduplicated input snapshot per request + Σ output, **including sub-agents**. Multiple model steps in one request share a growing context snapshot; only the final snapshot is counted once (input includes cache hits), avoiding ~10x overcounting | main JSONL + `<sessionId>/subagents/agent-*.jsonl` |
 | `207.36 积分` | capsule | **Session credits** = sum of `session_usage.credit_json` per request **+ `rawUsage.credit` from the session's sub-agent JSONL files**. Credits stream in while a turn is running; the number keeps rising until settled | `~/.workbuddy/workbuddy.db` (read-only) + sub-agent JSONL |
 | `xx.x tok/s` | capsule (green) | **Session average output speed** = output tokens of settled steps ÷ summed generation time of those steps. Each step's time runs from the end of the previous tool result / user message to the step's last record; tool execution and waits are excluded. Not an instant sliding window | same JSONL, `rawUsage.completion_tokens` + timestamps |
-| `N 轮 · M 步` | hover panel · Session statistics | **Rounds** = number of user messages in the session (including the in-flight turn); **steps** = model-call steps, deduplicated by `(conversationRequestId, stepSeq)` (includes the in-flight step) | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
-| `缓存 97.5%` | hover panel | **Prompt cache hit rate** = request-deduplicated Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens` (main session + sub-agents combined), floored to one decimal | main + sub-agent JSONL |
-| `上下文 62.2%` | hover panel · top meter | Context usage = `contextTokens ÷ contextSize` from the `context-usage` record; the segmented meter is colored by the client's `usageByCategory` (Messages / MCP / System tools / system prompt / skills) | `context-usage` records in the session JSONL |
-| model / peak / latest speed / fresh input / sub-agents | hover panel | Actual model name, `tpsPeak`, `tpsLatest`, `prompt_cache_miss_tokens` of the latest step, and sub-agent count with their tokens / credits (section shown only when sub-agents exist) | session JSONL + sub-agent JSONL |
+| `N 轮 · M 步` | click panel · 会话统计 | **Rounds** = number of user messages in the session (including the in-flight turn); **steps** = model-call steps, deduplicated by `(conversationRequestId, stepSeq)` (includes the in-flight step) | `~/.workbuddy/projects/*/<sessionId>.jsonl` |
+| `缓存 97.5%` | click panel | **Prompt cache hit rate** = request-deduplicated Σ `prompt_cache_hit_tokens` ÷ Σ `prompt_tokens` (main session + sub-agents combined), floored to one decimal | main + sub-agent JSONL |
+| `上下文 62.2%` | click panel · top meter | Context usage = `contextTokens ÷ contextSize` from the `context-usage` record; the segmented meter is colored by the client's `usageByCategory` (Messages / MCP / System tools / system prompt / skills) | `context-usage` records in the session JSONL |
+| model / peak / latest speed / fresh input | click panel · 会话统计 | Actual model name, `tpsPeak`, `tpsLatest`, `prompt_cache_miss_tokens` of the latest step; model distribution (steps per `providerData.model`) when more than one model | session JSONL |
+| tool calls / reasoning tokens | click panel · 会话统计 | **Tool calls** = count of `function_call` records in the main session; **tool time** = Σ (`function_call_result` − `function_call`) paired by `callId` (parallel calls add up, may exceed wall-clock); **reasoning tokens** = Σ `rawUsage.completion_tokens_details.reasoning_tokens` deduplicated per step | main JSONL |
+| per-round details | click panel · 每轮明细 | Last 5 rounds split by user messages: steps / tokens / credits per round (tokens use the per-round request-deduplicated rule) | main JSONL |
+| sub-agent details | click panel · 子代理 | One row per sub-agent: `subagent_name` + task `description` (from the main session `Agent` / `task` call arguments) · tokens · steps · credits · cache rate; summary above includes sub-agents / main / combined total | main JSONL + each sub-agent `subagents/*.jsonl` |
 
 Details:
 
-- Hover the capsule for the **antigravity-style details panel**: a **context** section (percentage + segmented meter + Messages / MCP / System tools / system prompt / skills / Free space breakdown), a **Throughput & cache** section (last 14 steps, speed in blue, cache hit rate in green), and a **Session statistics** section (Turns / steps, actual model, total tokens, average / peak / latest speed, cache hit, credits, model time, fresh input), plus a **sub-agents** section when present. Mouse-following placement, light/dark theme aware.
+- **Interaction (v2.1)**: hovering the capsule only lifts it (1 px border + light fill + brighter values); a **click** opens / closes the panel (click outside or press ESC to close). The panel is anchored above the composer card (never covering the input), right-aligned to the capsule's right edge, and does not follow the mouse; live data keeps refreshing while open. Light / dark theme aware.
+- **Panel (Scheme B · Data-Instrument)**: 382 px wide, 8 px radius, solid surface, two-column key-value grid; all sections in Chinese: **上下文** (percent + segmented meter + Messages / MCP / 系统工具 / 系统提示词 / 技能预设 / Free space), **吞吐与缓存** (last 14 steps dual-line chart + avg / peak / latest), **会话统计** (rounds/steps, model, total tokens, credits, cache hit, reasoning tokens, tool calls, model/time), **子代理** (only when sub-agents exist: summary + per-sub-agent rows), **每轮明细** (last 5 rounds).
 - In the capsule, tokens / credits use secondary size and color while speed is highlighted in the theme green with a 16×16 ring-arrow icon after it; the icon is fully opaque while the session is `working` and dim otherwise. Data older than 12 s dims; the new-task/home page (`.wb-home-route`), empty sessions (0 rounds / 0 steps) or a disconnected daemon hide the bar, so a fresh conversation never inherits the previous session's numbers.
-- Rounds / steps / tok/s count the main session only (matching the client's own bottom-left readout); tokens / credits / cache hit rate include the session's sub-agents (Task sub-agents and team members written to `<projects>/<cwd>/<sessionId>/subagents/agent-*.jsonl`), and the hover panel shows the main / sub-agent split.
+- Rounds / steps / tok/s count the main session only (matching the client's own bottom-left readout); tokens / credits / cache hit rate include the session's sub-agents (`<projects>/<cwd>/<sessionId>/subagents/*.jsonl`), and the click panel shows the main / sub-agent split plus per-sub-agent details.
 
 ## Install
 
@@ -119,7 +123,7 @@ Restart WorkBuddy once after uninstalling so the port closes.
 
 ### Not seeing it after a restart?
 
-- The capsule sits **in the composer toolbar, immediately left of the native context-usage ring**: `8.1M tok  0.00 积分  54.4 tok/s ◯` (32 px tall, value first, small ring icon last touching the native ring). Hover for the full panel.
+- The capsule sits **in the composer toolbar, immediately left of the native context-usage ring**: `8.1M tok  0.00 积分  54.4 tok/s ◯` (32 px tall, value first, small ring icon last touching the native ring). Click for the full panel.
 - Make sure WorkBuddy was **fully quit** (tray / no `WorkBuddy-app.exe` in Task Manager), not just its window closed.
 - Run `node setup.mjs --status` and check `scheduledTask`, `health.ok`, `daemonAlive`; log: `%USERPROFILE%\.workbuddy\wb-statbar\logs\agent.log` (Windows logs show `[<profile>] 发现调试端口 <port>（uid=…）` / `已接管页面` once attached).
 - **Multiple WorkBuddy instances**: since v1.0.3 on Windows every profile gets its own random debugging port and the daemon attaches to each profile separately with its own collector, so all running windows show their own bar (check `node setup.mjs --status`: `health.profiles` / `health.instances`; logs show `[<profile>/.workbuddy]` prefixes). After upgrading, run the new `setup.mjs` to move the scheduled task and old env value (9340) to `0`, then **reboot Windows or sign out and back in** — reopening WorkBuddy alone is not enough because Explorer keeps the old environment value. Extra profile locations can be added via `--extra-homes "<p1>;<p2>"` or `WB_STATBAR_EXTRA_HOMES`.

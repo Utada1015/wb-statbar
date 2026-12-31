@@ -2,6 +2,29 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [2.1.0] - 2026-12-31
+
+交互与面板重做：从「悬停出 antigravity 卡片」升级为「hover 浮起胶囊 + 点击开数据仪表面板」，并新增五类数据。
+
+### 交互
+
+- 悬停胶囊只做轻量浮起（1px 描边 + 浅底 + 数值微亮），不再 hover 出面板。
+- **点击胶囊**切换面板开/关；点面板外或按 ESC 关闭；面板打开时胶囊保持激活态。
+- 面板锚在输入框卡片上方（不遮输入区），右缘对齐胶囊右缘，不跟随鼠标；打开期间数据实时刷新。
+
+### 面板（方案 B · 数据仪表）
+
+- 382px 宽、8px 圆角、实底、两列键值网格；段标题全部中文：上下文 / 吞吐与缓存 / 会话统计 / 子代理 / 每轮明细。
+- 胶囊主次拉开：速度 13px 主题绿，token / 积分 11.5px 次要。
+
+### 新增采集
+
+- 工具调用次数与工具耗时（按 `callId` 配对 `function_call` → `function_call_result`）。
+- 思考 token（`rawUsage.completion_tokens_details.reasoning_tokens`）。
+- 模型分布（`providerData.model` 各模型步数）。
+- 每轮明细（最近 5 轮：步数 / token / 积分）。
+- 子代理逐项明细（`subagent_name` + `description` + 步数 / token / 积分 / 缓存率），与汇总一致；无子代理时该分区不出现。
+
 ## [2.0.1] - 2026-12-29
 
 胶囊布局与观感向 antigravity 风格靠拢。

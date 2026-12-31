@@ -198,8 +198,8 @@
             <span class="tool-chip"><i></i>解析会话 JSONL</span>
             <span class="tool-chip"><i></i>汇总 86 步</span>
           </div>
-          <p>状态条融入输入框工具栏：胶囊贴在原生上下文占用环左侧，只显示会话总 token、总积分与平均 tok/s（数值在前、小环图标在后）；悬停胶囊弹出分区统计面板，数值每 1.5 秒从本机账本刷新一次。</p>
-          <p class="muted">数据全部来自本机只读采集，不联网、不上传；鼠标悬停胶囊查看完整面板与各项口径。</p>
+          <p>状态条融入输入框工具栏：胶囊贴在原生上下文占用环左侧，只显示会话总 token、总积分与平均 tok/s（数值在前、圆环箭头图标在后）；点击胶囊在输入框卡片上方展开数据仪表面板，再次点击或点击面板外 / 按 ESC 关闭，数值每 1.5 秒从本机账本刷新一次。</p>
+          <p class="muted">数据全部来自本机只读采集，不联网、不上传；点击胶囊查看上下文分项、吞吐与缓存曲线、会话统计、子代理与每轮明细。</p>
         </div>
       </div>
     </div>
@@ -265,6 +265,9 @@
     tps: 72.4,
     totalTokens: 4822600, inputTokens: 4780000, outputTokens: 42600, cachedTokens: 4436000,
     cacheHitRate: 92.8, credits: 38.60, genSeconds: 588.4,
+    mainTokens: 4402600, mainInputTokens: 4360000, mainOutputTokens: 42600, mainCredits: 32.20,
+    subagentCount: 3, subagentSteps: 42, subagentTokens: 420000, subagentInputTokens: 394000,
+    subagentOutputTokens: 26000, subagentCachedTokens: 346700, subagentCredits: 6.40,
     model: 'demo-model', freshInput: 3400, tpsPeak: 132.5, tpsLatest: 72.4,
     contextUsed: 318200, contextSize: 512000, contextPercent: 62.2,
     contextBreakdown: { conversation: 293900, tools: 10500, mcp: 2200, systemPrompt: 3800, skills: 2800 },
@@ -273,6 +276,20 @@
       {t: 86, c: 97}, {t: 45, c: 12}, {t: 62, c: 18}, {t: 108, c: 97},
       {t: 132, c: 99}, {t: 96, c: 99}, {t: 78, c: 98}, {t: 104, c: 99},
       {t: 88, c: 99}, {t: 72.4, c: 95}
+    ],
+    reasoningTokens: 12400,
+    toolCalls: 86, toolTimeSec: 49.2,
+    topTools: [{name: 'Bash', count: 31}, {name: 'Read', count: 18}, {name: 'Edit', count: 12}, {name: 'Grep', count: 9}, {name: 'Write', count: 7}],
+    models: [{model: 'demo-model', steps: 64}, {model: 'demo-model-mini', steps: 22}],
+    roundsList: [
+      {round: 12, steps: 6, tokens: 412000, credits: 3.21},
+      {round: 11, steps: 9, tokens: 1020000, credits: 7.84},
+      {round: 10, steps: 4, tokens: 268000, credits: 1.96}
+    ],
+    subagents: [
+      {id: 'agent-0001', name: 'general-purpose', description: '代码检索', steps: 18, tokens: 180000, input: 170000, output: 10000, cached: 155040, cacheRate: 91.2, credits: 2.80},
+      {id: 'agent-0002', name: 'general-purpose', description: '文档整理', steps: 15, tokens: 150000, input: 140000, output: 10000, cached: 121100, cacheRate: 86.5, credits: 2.30},
+      {id: 'agent-0003', name: 'general-purpose', description: '依赖检查', steps: 9, tokens: 90000, input: 84000, output: 6000, cached: 70560, cacheRate: 84.0, credits: 1.30}
     ]
   };
   var data = JSON.parse(JSON.stringify(SAMPLE));
@@ -298,6 +315,15 @@
     data.tps = Math.round((data.outputTokens / data.genSeconds) * 10) / 10;
     data.cacheHitRate = Math.round((data.cachedTokens / data.inputTokens) * 10000) / 100;
     if (Math.random() < 0.55) data.credits = Math.round((data.credits + 0.7 + Math.random() * 2.1) * 100) / 100;
+    data.toolCalls = (data.toolCalls || 0) + 1;
+    data.toolTimeSec = Math.round(((data.toolTimeSec || 0) + 0.4 + Math.random() * 1.6) * 10) / 10;
+    data.reasoningTokens = (data.reasoningTokens || 0) + 80 + Math.floor(Math.random() * 160);
+    if (Array.isArray(data.roundsList) && data.roundsList.length) {
+      var last = data.roundsList[0];
+      last.steps += 1;
+      last.tokens = Math.round(last.tokens + (inAdd + outAdd) / 5);
+      last.credits = Math.round((last.credits + 0.12) * 100) / 100;
+    }
     data.working = true;
     data.status = 'working';
     push();
