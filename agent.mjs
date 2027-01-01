@@ -485,7 +485,9 @@ function isContextDead(err) {
 // 背景：wb-statbar 由 WorkBuddy 作为用户级 MCP server 拉起（--mcp）。如果 WorkBuddy 启动时没带
 // WORKBUDDY_REMOTE_DEBUGGING_PORT（开机自启 / 双击启动），它自己不会开 CDP 调试端口，守护就无从
 // 注入。此时若确认客户端进程在跑但没有 CDP，安排一个脱离进程树的 helper：优雅退出 WorkBuddy →
-// 等它退出（必要时 TERM/KILL）→ `open -na <App> --env WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 重新打开。
+// 等它退出（必要时 TERM/KILL）→ `open -na <App> --env WORKBUDDY_REMOTE_DEBUGGING_PORT=0 --env NODE_ENV=development` 重新打开。
+// （WorkBuddy 5.14.2 起读取该端口 env 前还要求 isDevToolsEnabled()=NODE_ENV==='development'，
+//   详见 RELAUNCH_ENVS 常量注释。）
 // 约束：状态文件落盘；冷却 + 每 10 分钟最多 2 次；连续失败熔断 30 分钟；WB_STATBAR_NO_RELAUNCH=1 禁用；
 //      WB_STATBAR_RELAUNCH_DRY=1 只记录不真正重启（helper 用）；全过程写 relaunch.log。
 const RELAUNCH_DISABLED = ['1', 'true', 'yes'].includes(String(process.env.WB_STATBAR_NO_RELAUNCH || '').toLowerCase());
@@ -499,6 +501,13 @@ const RELAUNCH_CIRCUIT_MS = 30 * 60 * 1000;
 const RELAUNCH_STATE_FILE = path.resolve(arg('state-file', path.join(WB_HOME, 'wb-statbar', 'relaunch-state.json')));
 const RELAUNCH_LOG_FILE = path.join(path.dirname(RELAUNCH_STATE_FILE), 'relaunch.log');
 const RELAUNCH_ENV_ARG = 'WORKBUDDY_REMOTE_DEBUGGING_PORT=0';
+// WorkBuddy 5.14.2 起给调试端口 env 加了门控（反编译 app.asar）：
+//   if (isOfficeDevToolsEnabled() && /^\d+$/.test(envPort)) → 追加 --remote-debugging-port
+//   isOfficeDevToolsEnabled() = isDevToolsEnabled() || (!isPackagedRuntime() && perfProfiling)
+//   isDevToolsEnabled() = (NODE_ENV === 'development') || dev 开关
+// 打包版默认 WORKBUDDY_IS_PACKAGED=1 且不设 NODE_ENV → 只带 PORT 会被直接挡掉（5.13.2 无此限制）。
+// 所以自重启必须同时带 NODE_ENV=development；macOS 用多个 `--env`，Windows 在 PowerShell 里设两个 $env:。
+const RELAUNCH_ENVS = [RELAUNCH_ENV_ARG, 'NODE_ENV=development'];
 
 function relaunchLog(msg) {
   const line = `[${new Date().toISOString().replace('T', ' ').slice(0, 19)}] ${msg}`;
@@ -747,7 +756,7 @@ async function helperMac(st) {
   const running = () => macMainPids(appPath, bundleId).length > 0;
   relaunchLog(`目标 ${appPath}（bundle=${bundleId || '?'}）running=${running()}`);
   if (RELAUNCH_DRY) {
-    relaunchLog(`干跑：将执行 osascript quit ${bundleId || path.basename(appPath, '.app')} → 等退出 → open -na ${appPath} --env ${RELAUNCH_ENV_ARG}`);
+    relaunchLog(`干跑：将执行 osascript quit ${bundleId || path.basename(appPath, '.app')} → 等退出 → open -na ${appPath} ${RELAUNCH_ENVS.map((e) => '--env ' + e).join(' ')}`);
     helperRecord(st, true, 'dry-run');
     return;
   }
@@ -774,9 +783,11 @@ async function helperMac(st) {
     }
     if (!gone) { relaunchLog('旧客户端未能退出，放弃本次自重启'); helperRecord(st, false, 'quit-timeout'); return; }
   }
-  // 3) 带 env 重新打开：--env 让 WorkBuddy 拿到 WORKBUDDY_REMOTE_DEBUGGING_PORT=0（随机调试端口，守护自动发现）
+  // 3) 带 env 重新打开：--env 让 WorkBuddy 拿到 WORKBUDDY_REMOTE_DEBUGGING_PORT=0 与 NODE_ENV=development
+  //    （5.14.2+ 的 devtools 门控要求 NODE_ENV=development 才会读取调试端口；随机端口由守护自动发现）
   try {
-    const out = execFileSync('open', ['-na', appPath, '--env', RELAUNCH_ENV_ARG], { encoding: 'utf8', timeout: 15000 });
+    const envArgs = RELAUNCH_ENVS.flatMap((e) => ['--env', e]);
+    const out = execFileSync('open', ['-na', appPath, ...envArgs], { encoding: 'utf8', timeout: 15000 });
     relaunchLog(`已重新打开 ${appPath}${out && out.trim() ? '：' + out.trim() : ''}`);
   } catch (e) {
     relaunchLog(`open -na --env 失败: ${String((e && (e.stderr || e.message)) || e).slice(0, 200)}`);
@@ -800,7 +811,7 @@ async function helperWin(st) {
   const mainPids = () => { const p = winMainPids(image); return p === null ? winTasklistPids(image) : p; };
   relaunchLog(`目标 ${exe}（${image}）主进程 running=${mainPids().length > 0}`);
   if (RELAUNCH_DRY) {
-    relaunchLog(`干跑：将执行 taskkill /PID <主进程>（优雅）→ 等退出 → taskkill /PID <主进程> /T /F → PowerShell 带 env 启动 ${exe}`);
+    relaunchLog(`干跑：将执行 taskkill /PID <主进程>（优雅）→ 等退出 → taskkill /PID <主进程> /T /F → PowerShell 带 env（${RELAUNCH_ENVS.join(', ')}）启动 ${exe}`);
     helperRecord(st, true, 'dry-run');
     return;
   }
@@ -820,7 +831,7 @@ async function helperWin(st) {
     if (!gone) { relaunchLog('旧客户端未能退出，放弃本次自重启'); helperRecord(st, false, 'quit-timeout'); return; }
   }
   const q = (s) => String(s).replaceAll("'", "''");
-  const script = `$env:WORKBUDDY_REMOTE_DEBUGGING_PORT='0'; Start-Process -FilePath '${q(exe)}'`;
+  const script = `$env:WORKBUDDY_REMOTE_DEBUGGING_PORT='0'; $env:NODE_ENV='development'; Start-Process -FilePath '${q(exe)}'`;
   try {
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 20000 });
     relaunchLog(`已通过 PowerShell 带 env 重新打开 ${exe}`);

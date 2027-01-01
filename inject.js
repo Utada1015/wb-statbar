@@ -19,7 +19,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '3.0.2';
+  const VERSION = '3.0.3';
   const BUILD = '__WBSB_BUILD__';
   const LAST_KEY = 'wb-statbar:lastconv';
   const STALE_MS = 12000;

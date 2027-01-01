@@ -2,6 +2,27 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [3.0.3] - 2027-01-01
+
+兼容 WorkBuddy 5.14.2：该版本给 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 加了 devtools 门控，只带端口环境变量不再生效。
+
+### 修复
+
+- 反编译 5.14.2 `app.asar`：`if (isOfficeDevToolsEnabled() && /^\d+$/.test(env)) → 追加 remote-debugging-port`，其中 `isOfficeDevToolsEnabled() = isDevToolsEnabled() || (!isPackagedRuntime() && perfProfiling)`、`isDevToolsEnabled() = (NODE_ENV === 'development') || dev 开关`。打包版运行在 `WORKBUDDY_IS_PACKAGED=1`、`NODE_ENV` 未设置的状态下，条件为 false —— 即使 Agent 把 `WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 传进环境也不会开 CDP（5.13.2 没有这层门控）。
+- `agent.mjs` 冷启动自重启（macOS / Windows）的环境变量改为两条：`WORKBUDDY_REMOTE_DEBUGGING_PORT=0` + `NODE_ENV=development`（新增 `RELAUNCH_ENVS` 常量；macOS `open -na App --env WORKBUDDY_REMOTE_DEBUGGING_PORT=0 --env NODE_ENV=development`，Windows `$env:WORKBUDDY_REMOTE_DEBUGGING_PORT='0'; $env:NODE_ENV='development'; Start-Process ...`）；dry-run 日志同步显示两条 env。
+- `setup.mjs` 安装提示补充 5.14.2+ 需要 `NODE_ENV=development`；README（中 / 英）与 `docs/architecture.md` 补充该门控说明。
+- 版本号同步到 `3.0.3`（`package.json` / `collector.mjs` / `inject.js`）。
+
+### 注意
+
+- 正常从 Dock 启动的 WorkBuddy 仍不带 `NODE_ENV=development`，会被 5.14.2 门控挡掉；守护发现「客户端在跑但无调试端口」后会在约 30 秒观察期后自动带两条 env 重启客户端一次（会闪退重开，属正常流程）。
+- `NODE_ENV=development` 是客户端 `isDevToolsEnabled()` 自己检查的开关，可能让这次 WorkBuddy 进程的渲染层开启一些开发模式行为；它只作用于 wb-statbar 拉起的那次进程。
+
+### 验证
+
+- macOS 干跑（`WB_STATBAR_RELAUNCH_DRY=1 node agent.mjs --relaunch-helper ...`）：日志显示 `干跑：将执行 osascript quit com.tencent.workbuddy.mac → 等退出 → open -na /Applications/WorkBuddy.app --env WORKBUDDY_REMOTE_DEBUGGING_PORT=0 --env NODE_ENV=development`。
+- 5.14.2 门控逻辑来自替代电脑上的反编译结论，本机为 5.13.2，未在 5.14.2 实机复验。
+
 ## [3.0.2] - 2027-01-01
 
 Windows 冷启动自重启分支同类修复：退出判定只认 Electron 主进程，不再被同名子进程拖住。

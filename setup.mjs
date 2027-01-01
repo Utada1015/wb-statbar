@@ -553,7 +553,7 @@ async function main() {
   } else {
     console.log('守护进程将由 WorkBuddy 在启动时作为用户级 MCP server 自动拉起（随 WorkBuddy 退出而退出）。');
     console.log('下一步：把 WorkBuddy 完全退出（含托盘 / 菜单栏图标）后重新打开。');
-    console.log('如果 WorkBuddy 正在运行但没有调试端口，wb-statbar 会在约 30 秒后自动带调试端口重启 WorkBuddy');
+    console.log('如果 WorkBuddy 正在运行但没有调试端口，wb-statbar 会在约 30 秒后自动带调试端口重启 WorkBuddy（5.14.2+ 同时带 NODE_ENV=development 以通过客户端 devtools 开关）');
     console.log('（可用 WB_STATBAR_NO_RELAUNCH=1 关闭；日志见 ' + RELAUNCH_LOG_FILE + '）。');
   }
   console.log('查看状态：node "' + path.join(INSTALL_DIR, 'setup.mjs') + '" --status');

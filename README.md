@@ -96,7 +96,7 @@ node setup.mjs
 
 **不要**再手动配 launchd / 计划任务 / 开机脚本——v3.0 已全部由 MCP 共生接管；`supervisor.mjs` 只为旧版本保留。
 
-若 WorkBuddy 开着但**没有**调试端口（比如被官方更新器重启时丢了环境变量），守护会在约 30 秒后带 `--env WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 自动重启一次 WorkBuddy（带冷却 / 限流 / 熔断；`WB_STATBAR_NO_RELAUNCH=1` 可关闭这一行为）。
+若 WorkBuddy 开着但**没有**调试端口（被官方更新器重启时丢了环境变量，或 **5.14.2+** 的 devtools 门控把调试端口 env 挡掉），守护会在约 30 秒后带 `--env WORKBUDDY_REMOTE_DEBUGGING_PORT=0 --env NODE_ENV=development` 自动重启一次 WorkBuddy（带冷却 / 限流 / 熔断；`WB_STATBAR_NO_RELAUNCH=1` 可关闭这一行为）。
 
 ### Windows
 
@@ -203,7 +203,8 @@ node agent.mjs --mcp --wb-home ~/.workbuddy              # 以 MCP server 模式
 - **验证范围**：macOS（arm64）+ WorkBuddy 5.13.2 对本版（胶囊、统计 / 概览面板、展开、MCP 握手与信任条目、冷启动自重启逻辑）完整验证；Windows 5.13.2 上验证过采集 / 注入 / 守护，v3.0 的 MCP 安装流程与 Windows 实机组合尚未复测；Linux 未测试。
 - **依赖内部数据格式**：会话 JSONL 的 `providerData.rawUsage / stepSeq / conversationRequestId`、`workbuddy.db` 的 `session_usage.credit_json`、`acp-terminal-state.turnFileChanges`、`artifact-index/<sessionId>.json`、`TaskCreate / TaskUpdate` 参数、注入依赖的 DOM 类名与属性（`.cr-input-container`、`.conversation-input[data-conversation-input-id]`、`.cr-document[data-root-id]`、`.wb-home-route`、`.cr-context-usage-tooltip-trigger`）以及兜底用的 `__wbEventBridge`，都是客户端内部实现，不是公开 API。客户端升级后字段或结构变化可能导致状态条显示 `—` / 变淡 / 隐藏；需要随版本调整 `collector.mjs` 与 `inject.js`。
 - **MCP 共生**：守护进程只在 WorkBuddy 运行时存在；WorkBuddy 未运行时没有采集与推送。它依赖客户端启动时读取用户级 `mcp.json` 并信任条目（信任 hash 与客户端算法一致；客户端升级改了算法时重跑 `setup.mjs` 即可）。
-- **冷启动自重启**：当 WorkBuddy 在运行却没有任何可用调试端口时，守护会带 `--env WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 重启 WorkBuddy 一次（最多尝试数次，带冷却与熔断；可能打断正在进行的界面操作）。不需要时设 `WB_STATBAR_NO_RELAUNCH=1`。
+- **冷启动自重启**：当 WorkBuddy 在运行却没有任何可用调试端口时，守护会带 `--env WORKBUDDY_REMOTE_DEBUGGING_PORT=0 --env NODE_ENV=development` 重启 WorkBuddy 一次（最多尝试数次，带冷却与熔断；可能打断正在进行的界面操作）。不需要时设 `WB_STATBAR_NO_RELAUNCH=1`。
+- **WorkBuddy 5.14.2 的 devtools 门控**：5.14.2 起客户端仅在 `isDevToolsEnabled()` 为真（`NODE_ENV === 'development'` 或 dev 开关）时才把 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 转成调试端口（反编译：`isOfficeDevToolsEnabled() && /^\d+$/.test(env)`；打包版默认 `WORKBUDDY_IS_PACKAGED=1`、`NODE_ENV` 未设置 → 被挡）。v3.0.3 的自重启因此同时带 `NODE_ENV=development`；正常从 Dock 启动的 WorkBuddy 不带它时，仍会被守护的冷启动自重启带参数重启一次。`NODE_ENV=development` 是客户端 `isDevToolsEnabled()` 自己检查的开关，可能让这次 WorkBuddy 进程的渲染层启用一些开发模式行为。
 - **`tok/s` 口径**：会话平均而非实时瞬时；只统计数据已结算的步骤；`completion_tokens` 可能包含服务端回报的隐藏思考 token，因此数值可能高于纯正文速度。
 - **子代理统计（v1.0.4 起）**：会增量读取 `<sessionId>/subagents/agent-*.jsonl`，把子代理的 Token 与积分并入 Token / 积分 / 缓存命中率合计；子代理积分取各步 `rawUsage.credit` 求和（子代理不写入 `session_usage` 账本）。轮次、步数、tok/s 仍只统计主会话，与客户端左下角一致。若以后子代理目录或字段变化，子代理部分可能漏计；多 Agent 会话首次计算需解析整个子代理目录（本机 48MB 约 1.4s，之后增量读取）。
 - **积分为流式累加**：本轮未结束时数值会持续变化，结算后才定稿。
