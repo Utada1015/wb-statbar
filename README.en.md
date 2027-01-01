@@ -86,11 +86,12 @@ What `setup.mjs` does:
 1. Copies the runtime to `~/.workbuddy/wb-statbar/` (`%USERPROFILE%\.workbuddy\wb-statbar\` on Windows; used in place if you run from the install dir)
 2. **Removes legacy autostart leftovers**: macOS `com.workbuddy.statbar*.plist` LaunchAgents, Windows `WorkBuddy-StatBar` scheduled task + startup script, old export line in `~/.zprofile`
 3. Sets `WORKBUDDY_REMOTE_DEBUGGING_PORT=0` (Windows user env var; macOS `launchctl setenv` for the current login session + a marked `export` line in `~/.zprofile`). `0` makes Chromium assign a random debugging port per WorkBuddy instance; the daemon scans loopback ports and matches each profile's account `uid` from the page URL (`accountSnapshot.uid`) against the profile's session ledger — multiple accounts / windows never mix.
-4. **Registers a WorkBuddy user-level MCP server**:
+4. **Login env item**: on macOS writes `~/Library/LaunchAgents/com.wbstatbar.env.plist` (`launchctl setenv WORKBUDDY_REMOTE_DEBUGGING_PORT 0` and `NODE_ENV development` at login); on Windows sets the user env var `NODE_ENV=development` (skipped if it already has another value). **WorkBuddy 5.14.2+ only turns the debug-port env into `--remote-debugging-port` when `NODE_ENV === 'development'`** — without this, a WorkBuddy launched normally from the Dock is gated off and only recovers via the ~30 s cold-start relaunch; `NODE_ENV=development` is user-global (later Electron/Node GUI apps inherit it), pass `--no-env-agent` to skip (the relaunch fallback remains). Removed by `--uninstall` (Windows only if written by this tool).
+5. **Registers a WorkBuddy user-level MCP server**:
    - `<wb-home>/mcp.json` → `mcpServers['wb-statbar'] = { command: <stable node path>, args: [<install>/agent.mjs, '--mcp', '--wb-home', <wb-home>] }`
    - `<wb-home>/mcp-approvals.json` → matching trust entry (same `computeTrustConfigHash` algorithm as the client; written for both `~/.workbuddy` and `~/.workbuddy-ai` when present)
    - `node` is picked from a stable install outside WorkBuddy when possible; override with `WB_STATBAR_NODE=/path/to/node`
-5. Stops the previous daemon (if any) and waits for WorkBuddy to spawn the new MCP one.
+6. Stops the previous daemon (if any) and waits for WorkBuddy to spawn the new MCP one.
 
 There is no need to configure launchd / scheduled tasks / startup scripts — v3.0 handles everything through MCP; `supervisor.mjs` is kept only for old setups.
 
@@ -113,7 +114,7 @@ Run `node setup.mjs`, then fully quit WorkBuddy (menu-bar icon → Quit) and reo
 ### Status & uninstall
 
 ```bash
-node setup.mjs --status      # install dir / health / mcp entry & trust / relaunch state / legacy leftovers
+node setup.mjs --status      # install dir / health / mcp entry & trust / envAgent / relaunch state / legacy leftovers
 node setup.mjs --uninstall   # stop daemon, remove MCP entry & trust entry, clean legacy autostart, remove env var
 ```
 
@@ -194,7 +195,7 @@ node agent.mjs --mcp --wb-home ~/.workbuddy              # run as an MCP server 
 - **Internal formats**: `providerData.rawUsage / stepSeq / conversationRequestId`, `workbuddy.db` `session_usage.credit_json`, `acp-terminal-state.turnFileChanges`, `artifact-index/<sessionId>.json`, `TaskCreate / TaskUpdate` arguments, DOM class names (`.cr-input-container`, `.conversation-input[data-conversation-input-id]`, `.cr-document[data-root-id]`, `.wb-home-route`, `.cr-context-usage-tooltip-trigger`) and `__wbEventBridge` are all private internals. Client updates may break fields and show `—` / dim / hide the bar; `collector.mjs` / `inject.js` then need updating.
 - **MCP coexistence**: the daemon exists only while WorkBuddy runs. It relies on the client loading user-level `mcp.json` and the trust entry at launch; if a future client changes the trust hash algorithm, re-run `setup.mjs`.
 - **Cold-start relaunch**: when WorkBuddy is running but no usable debugging port is found, the daemon restarts WorkBuddy once with `--env WORKBUDDY_REMOTE_DEBUGGING_PORT=0 --env NODE_ENV=development` (with cooldown & circuit breaker; may interrupt UI work). Disable with `WB_STATBAR_NO_RELAUNCH=1`.
-- **WorkBuddy 5.14.2 devtools gate**: since 5.14.2 the client only turns `WORKBUDDY_REMOTE_DEBUGGING_PORT` into a debugging port when `isDevToolsEnabled()` is true (`NODE_ENV === 'development'` or a dev switch) — decompiled: `isOfficeDevToolsEnabled() && /^\d+$/.test(env)`; packaged builds run with `WORKBUDDY_IS_PACKAGED=1` and no `NODE_ENV`, so the env alone is rejected. v3.0.3 therefore passes `NODE_ENV=development` as well during cold-start relaunch; a WorkBuddy launched normally from the Dock without it will be relaunched once by the daemon. `NODE_ENV=development` is the client's own check and may enable some dev-mode behaviour in that process's renderer.
+- **WorkBuddy 5.14.2 devtools gate**: since 5.14.2 the client only turns `WORKBUDDY_REMOTE_DEBUGGING_PORT` into a debugging port when `isDevToolsEnabled()` is true (`NODE_ENV === 'development'` or a dev switch) — decompiled: `isOfficeDevToolsEnabled() && /^\d+$/.test(env)`; packaged builds run with `WORKBUDDY_IS_PACKAGED=1` and no `NODE_ENV`, so the env alone is rejected. v3.0.3 therefore passes `NODE_ENV=development` as well during cold-start relaunch; since v3.0.4 `setup.mjs` installs the login env item by default (`--no-env-agent` to opt out) so a WorkBuddy launched from the Dock already has it and does not need the extra relaunch; without the env item the daemon still relaunches once. `NODE_ENV=development` is the client's own check and may enable some dev-mode behaviour in that process's renderer.
 - **`tok/s`** is a session average of settled steps; `completion_tokens` may include hidden reasoning tokens, so it can exceed plain-text speed.
 - **Sub-agents**: token / credit / cache-hit totals include `<sessionId>/subagents/agent-*.jsonl`; rounds / steps / tok/s count the main session only. The first computation parses the whole sub-agent directory (≈1.4 s for 48 MB locally, incremental afterwards).
 - **Credits stream**: values keep rising until a turn is settled.

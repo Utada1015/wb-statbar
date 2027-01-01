@@ -88,11 +88,12 @@ node setup.mjs
 1. 复制程序到 `~/.workbuddy/wb-statbar/`（Windows：`%USERPROFILE%\.workbuddy\wb-statbar\`；源码目录就是安装目录时只就地使用）
 2. **清理旧版自启残留**：macOS 的 `com.workbuddy.statbar*.plist` LaunchAgent、Windows 的计划任务 `WorkBuddy-StatBar` 与启动脚本、macOS `~/.zprofile` 里的旧导出行
 3. 设置 `WORKBUDDY_REMOTE_DEBUGGING_PORT=0`（Windows 写入用户环境变量；macOS 对当前登录会话 `launchctl setenv` 并往 `~/.zprofile` 追加一行 export，供终端启动的 WorkBuddy 继承）。`0` 表示让 Chromium 给每个 WorkBuddy 实例各分配一个随机调试端口，守护扫描回环监听端口并用页面 URL 中的 `accountSnapshot.uid` 匹配各 profile 的账号，**多开 / 多账号互不串台**
-4. 注册为 WorkBuddy 用户级 MCP server（**核心步骤**）：
+4. **登录环境项**：macOS 写入 `~/Library/LaunchAgents/com.wbstatbar.env.plist`（登录时 `launchctl setenv WORKBUDDY_REMOTE_DEBUGGING_PORT 0` 与 `NODE_ENV development`）；Windows 写用户环境变量 `NODE_ENV=development`（若原先已有别的值则不覆盖）。**WorkBuddy 5.14.2+ 只在 `NODE_ENV === 'development'` 时才把调试端口变量转成 `--remote-debugging-port`**，没有这项的话正常从 Dock 启动会被门控挡掉、只能等约 30 秒后的自重启；`NODE_ENV=development` 是用户级全局变量（之后启动的其它 Electron/Node GUI 应用也会继承），不想接受可加 `--no-env-agent` 跳过（自重启兜底仍在）。`--uninstall` 会一并移除（Windows 仅当由本工具写入）。
+5. 注册为 WorkBuddy 用户级 MCP server（**核心步骤**）：
    - `<wb-home>/mcp.json` → `mcpServers['wb-statbar'] = { command: <稳定 node 路径>, args: [<安装目录>/agent.mjs, '--mcp', '--wb-home', <wb-home>] }`
    - `<wb-home>/mcp-approvals.json` → 写入对应的信任条目（与客户端 `computeTrustConfigHash` 同算法；`~/.workbuddy` 与 `~/.workbuddy-ai` 同时存在的都会写）
    - `node` 路径优先取 WorkBuddy 之外的长期稳定 Node（`PATH` → 常见路径）；找不到时会用 WorkBuddy 自带 node 并在安装输出里提示，可用 `WB_STATBAR_NODE=/path/to/node` 覆盖
-5. 停掉旧的守护进程（若有）；等待 WorkBuddy 拉起新的 MCP 守护
+6. 停掉旧的守护进程（若有）；等待 WorkBuddy 拉起新的 MCP 守护
 
 **不要**再手动配 launchd / 计划任务 / 开机脚本——v3.0 已全部由 MCP 共生接管；`supervisor.mjs` 只为旧版本保留。
 
@@ -119,7 +120,7 @@ node setup.mjs --status      # 程序位置 / 守护 health / mcp 条目与信�
 node setup.mjs --uninstall   # 停守护、移除 MCP 配置与信任条目、清理旧自启、移除环境变量（保留程序文件）
 ```
 
-`--status` 里重点看：
+`--status` 里重点看（`envAgent.exists` 是登录环境项、`mcp` 是 MCP 条目、`health` 是守护状态）：
 
 - `mcp[].matchesExpected` 为 `true`、`approved` 为 `true`
 - `health.ok` 为 `true`，且 `health.instances` 里每个 profile 都有 `cdpPort` 和 `pages ≥ 1`
@@ -204,7 +205,7 @@ node agent.mjs --mcp --wb-home ~/.workbuddy              # 以 MCP server 模式
 - **依赖内部数据格式**：会话 JSONL 的 `providerData.rawUsage / stepSeq / conversationRequestId`、`workbuddy.db` 的 `session_usage.credit_json`、`acp-terminal-state.turnFileChanges`、`artifact-index/<sessionId>.json`、`TaskCreate / TaskUpdate` 参数、注入依赖的 DOM 类名与属性（`.cr-input-container`、`.conversation-input[data-conversation-input-id]`、`.cr-document[data-root-id]`、`.wb-home-route`、`.cr-context-usage-tooltip-trigger`）以及兜底用的 `__wbEventBridge`，都是客户端内部实现，不是公开 API。客户端升级后字段或结构变化可能导致状态条显示 `—` / 变淡 / 隐藏；需要随版本调整 `collector.mjs` 与 `inject.js`。
 - **MCP 共生**：守护进程只在 WorkBuddy 运行时存在；WorkBuddy 未运行时没有采集与推送。它依赖客户端启动时读取用户级 `mcp.json` 并信任条目（信任 hash 与客户端算法一致；客户端升级改了算法时重跑 `setup.mjs` 即可）。
 - **冷启动自重启**：当 WorkBuddy 在运行却没有任何可用调试端口时，守护会带 `--env WORKBUDDY_REMOTE_DEBUGGING_PORT=0 --env NODE_ENV=development` 重启 WorkBuddy 一次（最多尝试数次，带冷却与熔断；可能打断正在进行的界面操作）。不需要时设 `WB_STATBAR_NO_RELAUNCH=1`。
-- **WorkBuddy 5.14.2 的 devtools 门控**：5.14.2 起客户端仅在 `isDevToolsEnabled()` 为真（`NODE_ENV === 'development'` 或 dev 开关）时才把 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 转成调试端口（反编译：`isOfficeDevToolsEnabled() && /^\d+$/.test(env)`；打包版默认 `WORKBUDDY_IS_PACKAGED=1`、`NODE_ENV` 未设置 → 被挡）。v3.0.3 的自重启因此同时带 `NODE_ENV=development`；正常从 Dock 启动的 WorkBuddy 不带它时，仍会被守护的冷启动自重启带参数重启一次。`NODE_ENV=development` 是客户端 `isDevToolsEnabled()` 自己检查的开关，可能让这次 WorkBuddy 进程的渲染层启用一些开发模式行为。
+- **WorkBuddy 5.14.2 的 devtools 门控**：5.14.2 起客户端仅在 `isDevToolsEnabled()` 为真（`NODE_ENV === 'development'` 或 dev 开关）时才把 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 转成调试端口（反编译：`isOfficeDevToolsEnabled() && /^\d+$/.test(env)`；打包版默认 `WORKBUDDY_IS_PACKAGED=1`、`NODE_ENV` 未设置 → 被挡）。v3.0.3 的自重启因此同时带 `NODE_ENV=development`；v3.0.4 起 `setup.mjs` 默认安装登录环境项（`--no-env-agent` 可关），让正常从 Dock 启动的 WorkBuddy 直接带上它，不再需要每次冷启动都等自重启；未装环境项时仍会被守护的冷启动自重启带参数重启一次。`NODE_ENV=development` 是客户端 `isDevToolsEnabled()` 自己检查的开关，可能让这次 WorkBuddy 进程的渲染层启用一些开发模式行为。
 - **`tok/s` 口径**：会话平均而非实时瞬时；只统计数据已结算的步骤；`completion_tokens` 可能包含服务端回报的隐藏思考 token，因此数值可能高于纯正文速度。
 - **子代理统计（v1.0.4 起）**：会增量读取 `<sessionId>/subagents/agent-*.jsonl`，把子代理的 Token 与积分并入 Token / 积分 / 缓存命中率合计；子代理积分取各步 `rawUsage.credit` 求和（子代理不写入 `session_usage` 账本）。轮次、步数、tok/s 仍只统计主会话，与客户端左下角一致。若以后子代理目录或字段变化，子代理部分可能漏计；多 Agent 会话首次计算需解析整个子代理目录（本机 48MB 约 1.4s，之后增量读取）。
 - **积分为流式累加**：本轮未结束时数值会持续变化，结算后才定稿。

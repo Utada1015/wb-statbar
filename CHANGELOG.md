@@ -2,6 +2,30 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [3.0.4] - 2027-01-01
+
+登录环境项：让正常从 Dock 启动的 WorkBuddy 在 5.14.2 上直接带调试端口，不必每次冷启动都等一次自重启（会闪退重开、可能要重新登录）。
+
+### 背景
+
+- 5.14.2 的 `isDevToolsEnabled()` 只剩 `NODE_ENV === 'development'` 一条路（另一分支 `isDevEnvSwitchBuildEnabled()` 被编译成恒 `false`；`!isPackagedRuntime() && perfProfiling` 在 `WORKBUDDY_IS_PACKAGED=1` 的打包版也走不通）。`launchctl setenv` 不跨重启，所以正常冷启动仍会被门控挡掉、靠 30 秒后的自重启兜底。
+
+### 新增
+
+- `setup.mjs` 默认安装**登录环境项**：
+  - macOS：写 `~/Library/LaunchAgents/com.wbstatbar.env.plist`（label `com.wbstatbar.env`，不与旧版 `com.workbuddy.statbar*` 清理规则冲突；`RunAtLoad` 执行 `/bin/sh -c "/bin/launchctl setenv WORKBUDDY_REMOTE_DEBUGGING_PORT 0; /bin/launchctl setenv NODE_ENV development"`），安装时 `bootstrap` 并立即对当前 GUI 会话 `setenv NODE_ENV=development`；
+  - Windows：写用户环境变量 `NODE_ENV=development`（原值不是 `development` 则跳过不覆盖），安装目录写 `.dev-env-set` 标记；
+  - `--no-env-agent` 跳过该步骤（继续靠冷启动自重启兜底）；
+  - `--uninstall` 清理：macOS `bootout` + 删 plist + `launchctl unsetenv NODE_ENV`；Windows 仅当 `.dev-env-set` 标记存在时清除该用户变量；
+  - `--status` 增加 `envAgent` 字段（macOS `{file, exists, loaded}`；Windows `{nodeEnvUser, marker}`）。
+- 副作用说明：`NODE_ENV=development` 是用户级全局变量，之后从 Dock / 登录启动的其它 Electron / Node GUI 应用也会继承；不想接受就 `--no-env-agent`。README（中 / 英）与 `docs/architecture.md` 已写明。
+- 版本号同步到 `3.0.4`（`package.json` / `collector.mjs` / `inject.js`）。
+
+### 验证
+
+- 临时 HOME + `WB_STATBAR_TEST=1`：`node setup.mjs` 生成 `~/Library/LaunchAgents/com.wbstatbar.env.plist`（两条 `launchctl setenv` + `RunAtLoad`）；`--status` 的 `envAgent.exists=true`；`--uninstall` 删除 plist 并 unset；`--no-env-agent` 不生成 plist。
+- 本机为 macOS + WorkBuddy 5.13.2；5.14.2 门控逻辑来自替代电脑的反编译，未在本机 5.14.2 实机复验。
+
 ## [3.0.3] - 2027-01-01
 
 兼容 WorkBuddy 5.14.2：该版本给 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 加了 devtools 门控，只带端口环境变量不再生效。

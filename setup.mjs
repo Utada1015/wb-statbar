@@ -43,6 +43,11 @@ const LEGACY_CDP_PORT = 9340; // 旧版 macOS 固定端口，仅用于 uninstall
 // 环境变量写 0 → 每个 WorkBuddy 实例各拿一个随机调试端口（Chromium 写入 profile 的
 // DevToolsActivePort）；守护默认 --port auto（--mcp 未显式给 --port 时）扫描回环端口精确发现。
 const ENV_PORT_VALUE = '0';
+// WorkBuddy 5.14.2 起：调试端口 env 只在 NODE_ENV === 'development'（isDevToolsEnabled）时才被采纳，
+// 所以登录环境项还会写一个 NODE_ENV=development（全局用户级环境变量，副作用见 README）。
+const DEV_ENV_NAME = 'NODE_ENV';
+const DEV_ENV_VALUE = 'development';
+const ENV_AGENT_LABEL = 'com.wbstatbar.env';
 const API_PORT = 9341;
 const TASK_NAME = 'WorkBuddy-StatBar';
 const MCP_NAME = 'wb-statbar';
@@ -106,10 +111,13 @@ const LEGACY_LABELS = ['com.workbuddy.statbar', 'com.workbuddy.statbar.env', 'co
 const ZPROFILE = path.join(HOME, '.zprofile');
 const ZPROFILE_MARK = 'wb-statbar:workbuddy-remote-debugging-port';
 const UI_DOMAIN = `gui/${typeof process.getuid === 'function' ? process.getuid() : 501}`;
+const ENV_AGENT_FILE = path.join(LAUNCH_DIR, ENV_AGENT_LABEL + '.plist');
+const DEV_ENV_MARKER = path.join(INSTALL_DIR, '.dev-env-set'); // Windows：记录 NODE_ENV 是本工具写入的
 
 const argv = process.argv.slice(2);
 const UNINSTALL = argv.includes('--uninstall');
 const STATUS = argv.includes('--status');
+const NO_ENV_AGENT = argv.includes('--no-env-agent'); // 跳过登录环境项（NODE_ENV 全局变量有副作用，自重启仍兜底）
 
 /* -------------------------------------------------------------------- 通用 */
 function cleanEnv() {
@@ -402,6 +410,71 @@ function setEnvPort(value) {
   return ok;
 }
 
+/* --------------------------------------- 登录环境项（WorkBuddy 5.14.2+ devtools 门控） */
+// WorkBuddy 5.14.2 起：只有 NODE_ENV === 'development' 时才把 WORKBUDDY_REMOTE_DEBUGGING_PORT 转成
+// --remote-debugging-port；而 launchctl setenv 不跨重启。这里写一个登录时执行的 LaunchAgent（macOS）/
+// 持久化用户环境变量（Windows），让正常从 Dock 启动的 WorkBuddy 直接带上两个变量，无需每次等自重启。
+// 副作用：NODE_ENV=development 是用户级全局变量，之后启动的其它 Electron/Node GUI 应用也会继承；
+// 不想接受可 `node setup.mjs --no-env-agent` 跳过（守护的冷启动自重启仍会兜底）。
+function envAgentPlist() {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${ENV_AGENT_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>/bin/launchctl setenv ${ENV_NAME} ${ENV_PORT_VALUE}; /bin/launchctl setenv ${DEV_ENV_NAME} ${DEV_ENV_VALUE}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+`;
+}
+function installEnvAgent() {
+  if (NO_ENV_AGENT) return { ok: true, skipped: true };
+  if (IS_WIN) {
+    const cur = ps(`[Environment]::GetEnvironmentVariable('${DEV_ENV_NAME}','User')`);
+    if (cur && cur !== DEV_ENV_VALUE) return { ok: false, skipped: true, error: `${DEV_ENV_NAME} 已是 ${cur}，不覆盖` };
+    const r = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `[Environment]::SetEnvironmentVariable('${DEV_ENV_NAME}','${DEV_ENV_VALUE}','User')`]);
+    if (!r.ok) return { ok: false, error: r.out || 'SetEnvironmentVariable 失败' };
+    try { fs.mkdirSync(INSTALL_DIR, { recursive: true }); fs.writeFileSync(DEV_ENV_MARKER, DEV_ENV_VALUE); } catch (e) { /* ignore */ }
+    return { ok: true };
+  }
+  try {
+    fs.mkdirSync(LAUNCH_DIR, { recursive: true });
+    fs.writeFileSync(ENV_AGENT_FILE, envAgentPlist(), 'utf8');
+  } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+  // 立即对当前 GUI 会话生效（非 GUI 会话里可能被拒，失败无妨；下次登录 LaunchAgent 会补上）
+  run('launchctl', ['setenv', DEV_ENV_NAME, DEV_ENV_VALUE], 5000);
+  run('launchctl', ['bootout', `${UI_DOMAIN}/${ENV_AGENT_LABEL}`], 5000);
+  const b = run('launchctl', ['bootstrap', UI_DOMAIN, ENV_AGENT_FILE], 5000);
+  if (!b.ok) {
+    run('launchctl', ['enable', `${UI_DOMAIN}/${ENV_AGENT_LABEL}`], 5000);
+    run('launchctl', ['kickstart', `${UI_DOMAIN}/${ENV_AGENT_LABEL}`], 5000);
+  }
+  return { ok: true };
+}
+function uninstallEnvAgent() {
+  if (IS_WIN) {
+    let marked = false;
+    try { marked = fs.existsSync(DEV_ENV_MARKER); } catch (e) { /* ignore */ }
+    if (!marked) return '';
+    run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `[Environment]::SetEnvironmentVariable('${DEV_ENV_NAME}',$null,'User')`]);
+    try { fs.unlinkSync(DEV_ENV_MARKER); } catch (e) { /* ignore */ }
+    return 'removed-win';
+  }
+  if (!fs.existsSync(ENV_AGENT_FILE)) return '';
+  run('launchctl', ['bootout', `${UI_DOMAIN}/${ENV_AGENT_LABEL}`], 5000);
+  try { fs.unlinkSync(ENV_AGENT_FILE); } catch (e) { /* ignore */ }
+  run('launchctl', ['unsetenv', DEV_ENV_NAME], 5000);
+  return 'removed-mac';
+}
+
 function readRelaunchInfo() {
   try {
     const st = JSON.parse(fs.readFileSync(RELAUNCH_STATE_FILE, 'utf8'));
@@ -437,6 +510,7 @@ async function main() {
     };
     if (IS_WIN) {
       info.legacy = { scheduledTask: getTaskState(), startupScript: fs.existsSync(GUARD_FILE) };
+      info.envAgent = { nodeEnvUser: ps(`[Environment]::GetEnvironmentVariable('${DEV_ENV_NAME}','User')`) || null, marker: fs.existsSync(DEV_ENV_MARKER) };
     } else {
       const legacyAgents = {};
       try {
@@ -448,6 +522,7 @@ async function main() {
         launchAgents: Object.keys(legacyAgents).length ? legacyAgents : null,
         zprofileEntry: fs.existsSync(ZPROFILE) && fs.readFileSync(ZPROFILE, 'utf8').includes(ZPROFILE_MARK),
       };
+      info.envAgent = { file: ENV_AGENT_FILE, exists: fs.existsSync(ENV_AGENT_FILE), loaded: run('launchctl', ['print', `${UI_DOMAIN}/${ENV_AGENT_LABEL}`], 3000).ok };
     }
     console.log(JSON.stringify(info, null, 2));
     process.exit(0);
@@ -488,6 +563,10 @@ async function main() {
       console.log(`环境变量 ${ENV_NAME} 未设置`);
     }
 
+    const eaRemoved = uninstallEnvAgent();
+    if (eaRemoved === 'removed-mac') console.log(`已移除登录环境项 ${ENV_AGENT_FILE} 并 unset ${DEV_ENV_NAME}`);
+    else if (eaRemoved === 'removed-win') console.log(`已移除用户环境变量 ${DEV_ENV_NAME}（此前由本工具写入）`);
+
     for (const f of [RELAUNCH_STATE_FILE, RELAUNCH_LOG_FILE]) {
       try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch (e) { /* ignore */ }
     }
@@ -516,6 +595,17 @@ async function main() {
   }
   const envOk = setEnvPort(ENV_PORT_VALUE);
   console.log(envOk ? `已设置 ${ENV_NAME}=${ENV_PORT_VALUE}（随机调试端口 + 自动发现）` : `设置环境变量失败（不影响 MCP 模式；自重启时会用 open --env 带上）`);
+
+  // 2.5) 登录环境项：让正常从 Dock 启动的 WorkBuddy 直接带 5.14.2 门控所需的 NODE_ENV=development
+  const ea = installEnvAgent();
+  if (ea.skipped) console.log(ea.error ? `跳过登录环境项: ${ea.error}` : '跳过登录环境项（--no-env-agent）');
+  else if (ea.ok) {
+    console.log(IS_WIN
+      ? `已设置用户环境变量 ${DEV_ENV_NAME}=${DEV_ENV_VALUE}（重启后新开的 WorkBuddy 直接过 devtools 门控；全局副作用见 README）`
+      : `已安装登录环境项 ${ENV_AGENT_FILE}（登录时设置 ${ENV_NAME}=${ENV_PORT_VALUE} 与 ${DEV_ENV_NAME}=${DEV_ENV_VALUE}；全局副作用见 README）`);
+  } else {
+    console.log('登录环境项安装失败（不影响：守护会用冷启动自重启兜底）: ' + (ea.error || 'unknown'));
+  }
 
   // 3) 注册为用户级 MCP server（mcp.json + 信任条目）
   let mcpOk = true;
