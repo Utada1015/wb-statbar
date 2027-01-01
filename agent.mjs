@@ -604,6 +604,16 @@ function winTasklistPids(imageName) {
     return out.split(/\r?\n/).map((l) => l.match(/^(.+?)\s+(\d+)\s+/)).filter((m) => m && m[1].trim().toLowerCase() === imageName.toLowerCase()).map((m) => Number(m[2]));
   } catch (e) { return []; }
 }
+// macOS 主进程 PID：只认主应用的 bundle（NSRunningApplication，不含 FinderSync / Helper 等子进程）。
+// 不能用 "<appPath>/" 前缀的 pgrep：会命中 WorkBuddy.app/Contents/PlugIns/... 常驻扩展（FinderSync）、
+// Helper、sandbox-center 等，导致永远判定「主程序还在跑」（自重启会被拖死并放弃重开）；而且主程序
+// 可执行文件叫 Contents/MacOS/Electron，按进程名查也对不上。仅在读不到 bundle id 时才退回
+// /Contents/MacOS/ 主可执行目录兜底。
+function macMainPids(appPath, bundleId) {
+  const bid = bundleId || (appPath ? macBundleId(appPath) : '');
+  if (bid) return macPidsByBundle(bid);
+  return appPath ? pgrepPids(escapeRegExp(appPath) + '/Contents/MacOS/') : [];
+}
 // 当前机器上目标 WorkBuddy 客户端是否在跑 / 安装在哪。running=false 时 appPath 仍返回最可能的安装路径。
 function detectClient() {
   if (process.platform === 'win32') {
@@ -617,9 +627,7 @@ function detectClient() {
   const cands = appCandidates().filter((p) => fs.existsSync(p));
   for (const appPath of cands) {
     const bundleId = macBundleId(appPath);
-    let pids = macPidsByBundle(bundleId);
-    // 兜底：bundle 查不到时，看是否有该 .app 路径下的任何进程（helper 等）
-    if (!pids.length) pids = pgrepPids(escapeRegExp(appPath) + '/');
+    const pids = macMainPids(appPath, bundleId);
     if (pids.length) return { running: true, appPath, bundleId, pids };
   }
   const appPath = cands[0] || '/Applications/WorkBuddy.app';
@@ -720,7 +728,8 @@ async function helperMac(st) {
     return;
   }
   const bundleId = client.bundleId || macBundleId(appPath);
-  const running = () => (bundleId ? macPidsByBundle(bundleId).length > 0 : false) || pgrepPids(escapeRegExp(appPath) + '/').length > 0;
+  // 只认主应用的 bundle：FinderSync 扩展 / Helper / sandbox-center 常驻，用 "<appPath>/" 前缀 pgrep 会永远命中
+  const running = () => macMainPids(appPath, bundleId).length > 0;
   relaunchLog(`目标 ${appPath}（bundle=${bundleId || '?'}）running=${running()}`);
   if (RELAUNCH_DRY) {
     relaunchLog(`干跑：将执行 osascript quit ${bundleId || path.basename(appPath, '.app')} → 等退出 → open -na ${appPath} --env ${RELAUNCH_ENV_ARG}`);
@@ -734,18 +743,18 @@ async function helperMac(st) {
       execFileSync('osascript', ['-e', expr], { encoding: 'utf8', timeout: 10000 });
       relaunchLog('已发送优雅退出（osascript quit）');
     } catch (e) { relaunchLog('osascript quit 失败/超时: ' + String((e && (e.stderr || e.message)) || e).slice(0, 160)); }
-    let gone = await waitGone(running, 15000);
+    let gone = await waitGone(running, 6000);
     if (!gone) {
       // 2) 优雅退出没生效：按 JXA 拿到的主进程 pid 发 SIGTERM，再不行 SIGKILL（只针对该 bundle）
-      const pids = bundleId ? macPidsByBundle(bundleId) : [];
+      const pids = macMainPids(appPath, bundleId);
       for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch (e) { /* ignore */ } }
       relaunchLog(`优雅退出超时，已发送 SIGTERM → pids=${pids.join(',') || '?'}`);
-      gone = await waitGone(running, 4000);
+      gone = await waitGone(running, 3000);
       if (!gone) {
-        const pids2 = bundleId ? macPidsByBundle(bundleId) : [];
+        const pids2 = macMainPids(appPath, bundleId);
         for (const pid of pids2) { try { process.kill(pid, 'SIGKILL'); } catch (e) { /* ignore */ } }
         relaunchLog(`SIGTERM 后仍在运行，已发送 SIGKILL → pids=${pids2.join(',') || '?'}`);
-        gone = await waitGone(running, 3000);
+        gone = await waitGone(running, 5000);
       }
     }
     if (!gone) { relaunchLog('旧客户端未能退出，放弃本次自重启'); helperRecord(st, false, 'quit-timeout'); return; }

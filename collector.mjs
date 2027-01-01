@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
-export const VERSION = '3.0.0';
+export const VERSION = '3.0.1';
 
 let DatabaseSync = null;
 try {

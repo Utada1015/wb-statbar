@@ -2,6 +2,21 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [3.0.1] - 2027-01-01
+
+修复 macOS 冷启动自重启的退出判定：之前会被常驻扩展/Helper 进程误导，导致 WorkBuddy 被强杀后不再带调试端口重开。
+
+### 修复
+
+- **退出判定只认主应用 bundle**：`helperMac` 与 `detectClient` 原先用 `pgrep -f "<appPath>/"` 兜底，会命中 `WorkBuddy.app/Contents/PlugIns/...` 的 FinderSync 扩展、Helper、sandbox-center 等常驻进程（主程序可执行文件实际叫 `Contents/MacOS/Electron`，按进程名也查不到），于是永远认为「WorkBuddy 还没退出」→ 等满超时后 SIGKILL 主进程，随后判定失败放弃，`open -na ... --env WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 从未执行。现在用 `NSRunningApplication.runningApplicationsWithBundleIdentifier`（`macMainPids`，本机实测约 0.05–0.2s）只取主 App 的 PID；仅当读不到 bundle id 时才退回 `<app>/Contents/MacOS/` 主可执行目录匹配。
+- **退出等待时长调整**：优雅退出 15s → 6s，SIGTERM 后 4s → 3s，SIGKILL 后 3s → 5s。整体仍覆盖 quit → TERM → KILL 三段，但不再在误判上空等 22 秒。
+- 背景：替代电脑上安装时 `launchctl setenv WORKBUDDY_REMOTE_DEBUGGING_PORT=0` 被系统拒绝（`Not privileged to set domain environment`，在非 GUI 会话执行 setup 时会出现），WorkBuddy 重启后没带调试端口，此时唯一的自愈路径就是冷启动自重启；上面的误判让这条路径失效。`setup.mjs` 此时仍会写 `~/.zprofile`，并提示「自重启时会用 open --env 带上」。
+- 版本号同步到 `3.0.1`（`package.json` / `collector.mjs` / `inject.js`）。
+
+### 验证
+
+- macOS + WorkBuddy 5.13.2：`WB_STATBAR_RELAUNCH_DRY=1 node agent.mjs --relaunch-helper --wb-home ~/.workbuddy --state-file /tmp/...` 干跑输出 `目标 /Applications/WorkBuddy.app（bundle=com.tencent.workbuddy.mac）running=true` 与 `干跑：将执行 osascript quit com.tencent.workbuddy.mac → 等退出 → open -na /Applications/WorkBuddy.app --env WORKBUDDY_REMOTE_DEBUGGING_PORT=0`；`pgrep -f "/Applications/WorkBuddy.app/"` 在本机命中 11 个非主进程（Helper / sandbox-center / node fork 等），现逻辑不再使用该模式。
+
 ## [3.0.0] - 2026-12-31
 
 v3.0：与 WorkBuddy 共生（用户级 MCP server 拉起，不再依赖 launchd / 计划任务）+ 数据仪表面板重做（统计 / 概览双页签）+ 概览页（任务进度 / 工具调用分布 / 文件变更 / 产物）。
