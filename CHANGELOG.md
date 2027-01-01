@@ -2,6 +2,22 @@
 
 所有值得记录的变更都写在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [3.0.2] - 2027-01-01
+
+Windows 冷启动自重启分支同类修复：退出判定只认 Electron 主进程，不再被同名子进程拖住。
+
+### 修复（Windows）
+
+- **退出判定只认主进程**：`helperWin` 与 `detectClient` 原先用 `tasklist /FI "IMAGENAME eq WorkBuddy.exe"` 判定客户端是否在跑。Electron 的 renderer / gpu-process / utility / crashpad 等子进程与主进程**同名同镜像**（命令行带 `--type=...`），和 macOS 的 `"<appPath>/"` 前缀 pgrep 是同一类问题：主进程退出后残留子进程会让「全部退出」永远等不到，最终超时放弃 `Start-Process` 带 env 重开。
+- 新增 `winMainPids(exeName)`：PowerShell `Get-CimInstance Win32_Process -Filter "Name='WorkBuddy.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' }` 只取主进程 PID；PowerShell 异常时返回 `null`，调用方退回 `winTasklistPids`。
+- `helperWin` 改用主进程 PID：`taskkill /PID <主进程>` 优雅关闭（WM_CLOSE，不再 `/IM` 误伤全部同名进程）→ 等 6s → 仍不退则 `taskkill /PID <主进程> /T /F` → 等 5s；`detectClient` 的 win32 分支也改为按主进程判定 `running`。
+- 版本号同步到 `3.0.2`（`package.json` / `collector.mjs` / `inject.js`）。
+
+### 验证
+
+- `node --check agent.mjs` 通过；生成的 PowerShell 查询语句在本机人工核对（`Name='WorkBuddy.exe'` 过滤 + `--type=` 排除子进程）。
+- 本机为 macOS，Windows 分支未在 Windows 真机上跑过（此前 v3 的 MCP 安装流程同样未实机复测）；macOS 侧 v3.0.1 的 bundle 判定不受影响。
+
 ## [3.0.1] - 2027-01-01
 
 修复 macOS 冷启动自重启的退出判定：之前会被常驻扩展/Helper 进程误导，导致 WorkBuddy 被强杀后不再带调试端口重开。

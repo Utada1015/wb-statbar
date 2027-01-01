@@ -604,6 +604,19 @@ function winTasklistPids(imageName) {
     return out.split(/\r?\n/).map((l) => l.match(/^(.+?)\s+(\d+)\s+/)).filter((m) => m && m[1].trim().toLowerCase() === imageName.toLowerCase()).map((m) => Number(m[2]));
   } catch (e) { return []; }
 }
+// Windows 主进程 PID（Electron 主进程命令行不带 --type=；renderer / gpu-process / utility / crashpad 等子进程
+// 同镜像名但带 --type=…）。tasklist 只按镜像名匹配会把子进程一起算进去——和 macOS 的 "<appPath>/" 前缀 pgrep
+// 同类问题：主进程被关后残留同名子进程会让「全部退出」永远等不到，自重启被拖死。PowerShell 查
+// Win32_Process.CommandLine 只留主进程；PowerShell 不可用（异常）时返回 null，由调用方退回 tasklist。
+function winMainPids(exeName) {
+  const q = String(exeName).replaceAll("'", "''");
+  const filter = `Name='${q}'`;
+  const script = `$p = Get-CimInstance Win32_Process -Filter "${filter}" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.ProcessId }; ($p -join ',')`;
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 8000 }).trim();
+    return out ? out.split(',').map(Number).filter((n) => n > 0) : [];
+  } catch (e) { return null; }
+}
 // macOS 主进程 PID：只认主应用的 bundle（NSRunningApplication，不含 FinderSync / Helper 等子进程）。
 // 不能用 "<appPath>/" 前缀的 pgrep：会命中 WorkBuddy.app/Contents/PlugIns/... 常驻扩展（FinderSync）、
 // Helper、sandbox-center 等，导致永远判定「主程序还在跑」（自重启会被拖死并放弃重开）；而且主程序
@@ -619,7 +632,9 @@ function detectClient() {
   if (process.platform === 'win32') {
     const exes = appCandidates();
     for (const exe of exes) {
-      const pids = winTasklistPids(path.basename(exe));
+      const image = path.basename(exe);
+      const mains = winMainPids(image);
+      const pids = mains === null ? winTasklistPids(image) : mains;
       if (pids.length) return { running: true, appPath: exe, bundleId: '', pids };
     }
     return { running: false, appPath: exes.find((p) => fs.existsSync(p)) || exes[0] || '', bundleId: '', pids: [] };
@@ -774,25 +789,33 @@ async function helperMac(st) {
   else { relaunchLog('重新打开后 60s 内未发现调试端口'); helperRecord(st, false, 'cdp-timeout'); }
 }
 
-// Windows 分支：逻辑与 macOS 对齐（taskkill 优雅关闭 → 等待 → 强杀兜底 → PowerShell 带 env 启动）。
-// 本机为 macOS，此分支未实测；路径/引号均按 PowerShell 单引号规则转义。
+// Windows 分支：逻辑与 macOS 对齐（优雅关闭 → 等待 → 强杀兜底 → PowerShell 带 env 启动）。
+// 只认 Electron 主进程（winMainPids：命令行不带 --type= 的那个），不被同名 renderer / gpu / utility 子进程拖住；
+// 本机为 macOS，Windows 真机未实测；路径 / 引号均按 PowerShell 单引号规则转义。
 async function helperWin(st) {
   const client = detectClient();
   const exe = client.appPath;
   if (!exe) { relaunchLog('找不到 WorkBuddy.exe，放弃'); helperRecord(st, false, 'app-not-found'); return; }
   const image = path.basename(exe);
-  relaunchLog(`目标 ${exe}（${image}）running=${client.running}`);
+  const mainPids = () => { const p = winMainPids(image); return p === null ? winTasklistPids(image) : p; };
+  relaunchLog(`目标 ${exe}（${image}）主进程 running=${mainPids().length > 0}`);
   if (RELAUNCH_DRY) {
-    relaunchLog(`干跑：将执行 taskkill /IM ${image} → 等退出 → PowerShell 带 env 启动 ${exe}`);
+    relaunchLog(`干跑：将执行 taskkill /PID <主进程>（优雅）→ 等退出 → taskkill /PID <主进程> /T /F → PowerShell 带 env 启动 ${exe}`);
     helperRecord(st, true, 'dry-run');
     return;
   }
-  if (winTasklistPids(image).length) {
-    try { execFileSync('taskkill', ['/IM', image], { windowsHide: true, timeout: 10000 }); } catch (e) { /* 可能已退出 */ }
-    let gone = await waitGone(() => winTasklistPids(image).length > 0, 12000);
+  const taskkill = (pid, extra) => {
+    try { execFileSync('taskkill', ['/PID', String(pid), ...extra], { windowsHide: true, timeout: 10000 }); } catch (e) { /* 可能已退出 */ }
+  };
+  const first = mainPids();
+  if (first.length) {
+    for (const pid of first) taskkill(pid, []); // 优雅关闭（不带 /F：向主窗口发 WM_CLOSE）
+    let gone = await waitGone(() => mainPids().length > 0, 6000);
     if (!gone) {
-      try { execFileSync('taskkill', ['/IM', image, '/T', '/F'], { windowsHide: true, timeout: 10000 }); } catch (e) { /* ignore */ }
-      gone = await waitGone(() => winTasklistPids(image).length > 0, 4000);
+      const left = mainPids();
+      for (const pid of left) taskkill(pid, ['/T', '/F']);
+      relaunchLog(`优雅退出超时，已强制结束主进程 → pids=${left.join(',') || '?'}`);
+      gone = await waitGone(() => mainPids().length > 0, 5000);
     }
     if (!gone) { relaunchLog('旧客户端未能退出，放弃本次自重启'); helperRecord(st, false, 'quit-timeout'); return; }
   }
